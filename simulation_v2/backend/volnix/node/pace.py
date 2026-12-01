@@ -1,20 +1,35 @@
-"""Adaptive declare attempt window — canon §6.2 (5.5-sim).
+"""Adaptive declare attempt window — canon §6.2.
 
 Canonical T ∈ [1, 60] drives missed_budget / debt. Stand-only time_scale
 compresses wall-clock sleep: wall_sleep = max(0.001, T / time_scale).
+
+Stand UI exposes discrete modes only: 10× / 100× / 250× / 500× / 1000× / 10000×.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-
 BASE_BLOCK_TIME = 60
 T_MIN = 1
-TIME_SCALE_MIN = 1.0
-TIME_SCALE_MAX = 3600.0
-TIME_SCALE_DEFAULT = 60.0
+TIME_SCALE_ALLOWED: frozenset[int] = frozenset({10, 100, 250, 500, 1000, 10000})
+TIME_SCALE_DEFAULT = 100
 WALL_SLEEP_MIN = 0.001
+
+
+def normalize_time_scale(scale: float) -> int:
+    """Map a value onto the discrete stand allowlist (nearest mode)."""
+    allowed = sorted(TIME_SCALE_ALLOWED)
+    try:
+        value = float(scale)
+    except (TypeError, ValueError):
+        return TIME_SCALE_DEFAULT
+    if value in TIME_SCALE_ALLOWED:
+        return int(value)
+    as_int = int(value)
+    if as_int in TIME_SCALE_ALLOWED and float(as_int) == value:
+        return as_int
+    return min(allowed, key=lambda item: abs(item - value))
 
 
 @dataclass
@@ -26,10 +41,10 @@ class AttemptPace:
     attempt_window_sec: int = BASE_BLOCK_TIME
     missed_budget_sec: int = 0
     pace_debt_blocks: int = 0
-    time_scale: float = TIME_SCALE_DEFAULT
+    time_scale: float = float(TIME_SCALE_DEFAULT)
 
     def set_time_scale(self, scale: float) -> float:
-        self.time_scale = max(TIME_SCALE_MIN, min(TIME_SCALE_MAX, float(scale)))
+        self.time_scale = float(normalize_time_scale(scale))
         return self.time_scale
 
     def wall_sleep_sec(self) -> float:

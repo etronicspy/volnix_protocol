@@ -3,26 +3,42 @@
 Separate process that drives **network traffic and economic behaviour** against
 the simulation_v2 node. It does **not** live inside `backend/volnix/node/`.
 
-Canon: working stand **5.5-sim** ([`../docs/volnix_protocol.md`](../docs/volnix_protocol.md)).
+Canon: working stand **5.7-sim** ([`../docs/volnix_protocol.md`](../docs/volnix_protocol.md)).
 
 ## What it does
 
-On each new block height (poll `/api/v1/chain/summary`):
+Economy runs on its own wall-clock interval (`POLL_INTERVAL_SEC`), not 1:1 with
+block height. A separate **liveness** loop keeps a `MsgDeclareParticipation` in
+the mempool so the node can finalize while agents are still thinking.
 
 1. **Adopt genesis** — seed `volnix-genesis-validator-v2` is enrichment agent #1 from tick 0.
 2. **Citizen pool** — grow to 109 unverified wallets (no ZKP).
-3. **Everyday spend** — *all* traffic wallets (citizens, enrichment, genesis) may send a small `bank/MsgSend` WRT each height (mempool → consensus). Imitation of spending money; Intensity is the share that spends (0 = none, 10 = everyone with spare WRT). When intensity > 0, at least `CITIZEN_TRANSFERS_PER_TICK` (clamped 2–4) wallets spend.
-4. **Enrichment pool** — up to 50 independent agents (including genesis). Each has its own P&L forecast, competitive `(b_i, s_i)` declare, and may sample 5–10 peer strategy cards to copy the best WRT growth. First new ZKP is a supplier (floor 1+1).
-   - **Validators (capacity race):** on-chain reward is still by **`b_i`** (§5.4); larger activated `L_i` only raises the declare ceiling. Agents treat public **`l_total`** (chain summary → market snapshot) as the network mass signal: each tick they **activate free LZN** under **`new_amount ≤ ⌊new_L_total/3⌋`**, refill an ANT buffer for declare, then **BUY LZN/WRT** (lot sized toward `l_total / n_validators`). Peer adopt never lowers `activate_ratio` (no deactivate).
+3. **Everyday spend** — *all* traffic wallets (citizens, enrichment, genesis) may send a small `bank/MsgSend` WRT each economy tick (mempool → consensus). Imitation of spending money; Intensity is the share that spends (0 = none, 10 = everyone with spare WRT). When intensity > 0, at least `CITIZEN_TRANSFERS_PER_TICK` (clamped 2–4) wallets spend.
+4. **Enrichment pool** — up to 50 independent agents (including genesis). Each has its own P&L forecast, competitive `(b_i, s_i)` declare, and may sample 5–10 peer strategy cards to copy the best WRT growth. First new ZKP is a supplier (floor 1+1). Strategy details: [Bot strategy](#bot-strategy).
 5. **Role flip** — sell inventory, `MsgSend` WRT to a new wallet, verify the new role. Genesis cannot flip. Last supplier/validator cannot flip.
 
-**Live path:** enrichment supervisor (`EnrichmentSupervisor` + `EnrichmentAgent`). Modules `BotEngine`, `AutoMarket`, and `AutoDeclare` are **legacy** — kept for unit tests only; they are not called from the default height loop.
+## Bot strategy
 
-**Pace sync:** the loop reads `produce_interval_sec` (= wall sleep after stand `time_scale`)
-from the node summary (fallback `attempt_window_sec`) and sets
-`effective_poll_sec = clamp(window × 0.25, 1 ms, configured poll)`. If several
-heights arrive between polls, it **catch-up ticks** each missed height (cap 20 per loop
-iteration). Frontend **Time scale** slider → node `/operator/time-scale`.
+**Objective: end the horizon with as much WRT as possible.** ANT, LZN, roles and declares are only tools. Every action (buy, sell, activate, declare, flip) is taken only if it raises expected WRT.
+
+- **Valuation in WRT** ([`valuation.py`](volnix_traffic/valuation.py)). Holdings count by **liquidation value**: what they would fetch against real bids now, walking book depth, own orders excluded. Supplier ANT is discounted toward 0 near the epoch wipe. Validator ANT cannot be sold (§4.1), so it counts at replacement cost. The success metric (`growth_wrt`, peer `card_score`) weights realized WRT fully and inventory at 50%, so bots copy whoever actually earned WRT.
+- **Persona** ([`persona.py`](volnix_traffic/persona.py)). Each bot gets an innate temperament derived from `sha256(seed)` (stable across restarts, never copied by peers): `conservative`, `balanced`, `aggressive`, `patient_trader`, each with jitter. Fields: `risk_aversion`, `horizon_blocks` (scales `HORIZON_BLOCKS`), `patience`, `cash_reserve_frac`, `inertia` (scales flip margin and confirm ticks), `optimism`. Genesis is always `balanced`.
+- **Validators.** Activate free LZN (it only widens the declare ceiling). Buy ANT **only up to break-even**: `reward per block / ANT burned per block` for the best package, discounted by risk. An ask at or below break-even is crossed; otherwise a bid rests below it (lower for patient bots). The lot covers the persona's horizon, capped by its cash reserve. Buy LZN only while its price is below the extra declare income it brings over ~3× the horizon (LZN is not wiped). Declare only to **enter** the set (`f_i` burns anyway), and only if net WRT ≥ −tolerance; aggressive bots accept a small loss to keep their seat.
+- **Suppliers.** Unsold ANT burns at the boundary, so the ANT ask follows a sell-through curve: it decays with time left (slower for patient sellers) and with inventory in excess of expected demand. The curve is anchored on the bot's own reference (last trade, otherwise private value), never on rivals' asks, so prices cannot spiral down to dust. The offered share grows to 100% near the wipe. A bid at or above the floor is hit. LZN starts at what capacity is worth to a typical validator; an ask that stays unsold halves every `horizon × (1 + 3·patience)` blocks.
+- **Minimum tradable price.** Every ask and bid is at least `MIN_TRADE_PRICE` (100 micro-WRT per ANT), so a `MIN_ORDER` lot always costs ≥ 1 micro-WRT; the matcher skips 0-cost trades.
+- **Role flip.** Only WRT moves to the new wallet. The new role is forecast from cash alone, and the switching cost is everything left behind (liquidation value of ANT/LZN) plus fees.
+- **Genesis** trades and declares like any other agent. Liveness fallback: if its ANT is below `f_i + 1`, the liveness loop posts one BUY ANT **at no more than break-even**. If fuel is dearer than declare income justifies, the chain waits — an honest economic signal.
+
+The node signs operator txs atomically (`Node.compose_and_broadcast`) and keeps at most one pending declare per sender, so a bot can trade and declare in the same window without sequence gaps.
+
+**Live path:** enrichment supervisor (`EnrichmentSupervisor` + `EnrichmentAgent`) plus
+citizen spend and liveness declare.
+
+**Two loops:** **liveness** (`LIVENESS_INTERVAL_SEC`, default 50 ms) posts declares
+if the mempool has none (genesis first, then other validators). **Economy**
+(`POLL_INTERVAL_SEC`, default 0.25 s) runs citizens / agent market / strategy against the
+latest snapshot and does **not** catch up missed heights. traffic-ui **Time scale**
+slider → node `/operator/time-scale` (compresses block wall-clock; traffic is independent).
 
 Signing is done by the node via `/api/v1/operator/*` (seed → keypair → mempool).
 
@@ -52,13 +68,13 @@ python3 main.py
 
 Control API (default): `http://127.0.0.1:8002`
 
-The control dashboard (start/stop, Intensity, Release/Burn, agent table) is the separate
-[`simulation_v2/traffic-ui`](../traffic-ui/README.md) app (port 5176, `VITE_TRAFFIC_URL`, default `:8002`).
-The explorer (`simulation_v2/frontend`) is read-only and does not talk to this API.
+The stand dashboard (traffic controls, wallets/roles, time scale, reset) is
+[`simulation_v2/traffic-ui`](../traffic-ui/README.md) (port 5176, `VITE_TRAFFIC_URL`, default `:8002`).
+The explorer (`simulation_v2/frontend`) is read-only chain view and does not talk to this API.
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/status` | running, height, pools, floor, genesis, `params`, agents[], last tick |
+| GET | `/status` | running, height, pools, floor, genesis, `params`, agents[], last tick, last liveness |
 | POST | `/start` | `{ "intensity": 2.0 }` optional |
 | POST | `/stop` | |
 | POST | `/intensity` | `{ "intensity": 1.5 }` |
@@ -75,22 +91,24 @@ The explorer (`simulation_v2/frontend`) is read-only and does not talk to this A
 |----------|---------|---------|
 | `NODE_URL` | `http://127.0.0.1:8001` | Node base URL |
 | `CONTROL_PORT` | `8002` | Control HTTP port |
-| `AUTOSTART` | `true` | Start height loop on boot |
+| `AUTOSTART` | `true` | Start economy + liveness loops on boot |
 | `TARGET_ENRICHMENT_BOTS` | `50` | Active S/V agents including genesis |
 | `TARGET_CITIZENS` | `109` | Spontaneous WRT pool |
 | `CITIZEN_TRANSFERS_PER_TICK` | `3` | Min MsgSend count per height when intensity > 0 (clamped 2–4) |
 | `HORIZON_BLOCKS` | `12` | Per-agent P&L horizon |
 | `PEER_SAMPLE_MIN` / `MAX` | `5` / `10` | Peer strategy cards sampled each tick |
-| `MIN_SUPPLIERS` / `MIN_VALIDATORS` | `1` / `1` | Flip floor |
+| `MIN_SUPPLIERS` / `MIN_VALIDATORS` | `1` / `3` | Flip floor (validators match stand genesis count) |
 | `ROLE_FLIP_MARGIN_WRT` | `5000000` | Net-WRT gap before considering flip |
 | `FLIP_CONFIRM_TICKS` | `3` | Consecutive ticks of flip signal before acting |
-| `MAX_NEW_PER_TICK` | `3` | Max new citizens + enrichment wallets per height |
+| `MAX_NEW_PER_TICK` | `3` | Max new citizens + enrichment wallets per economy tick |
 | `BOOTSTRAP_WRT` | `5000000` | Mint to new wallets |
 | `MAX_ACTIONS_PER_TICK` | `40` | Cap on everyday spenders per height |
 | `ENABLE_ROLE_FLIP` | `true` | Allow enrichment role flips |
-| `GENESIS_SEED` | `volnix-genesis-validator-v2` | Adopted on start |
+| `GENESIS_SEED` | `volnix-genesis-validator-v2` | Primary genesis (first of `genesis_seeds`) |
+| `GENESIS_SEEDS` | three stand seeds | All adopted on start; empty mempool → multi-declare |
 | `INTENSITY` | `2.0` | Spend share 0–10 (status / start / `/intensity`) |
-| `POLL_INTERVAL_SEC` | `0.25` | Max poll when chain is slow |
+| `POLL_INTERVAL_SEC` | `0.25` | Minimum spacing between economy ticks |
+| `LIVENESS_INTERVAL_SEC` | `0.05` | How often to ensure declares are in the mempool |
 | `ENABLE_MARKET` / `ENABLE_BOTS` / `ENABLE_DECLARE` | `true` | Daemon toggles |
 
 ## Funding note

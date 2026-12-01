@@ -4,20 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from collections.abc import Awaitable
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any, Callable
 
 from volnix.app.abci import BaseApp
-from volnix.app.genesis import format_time, parse_time
+from volnix.app.genesis import format_time, parse_time, stamp_genesis_wall_time
 from volnix.app.state import AppState
 from volnix.app.txutil import build_tx, next_account_sequence
-from volnix.crypto.keys import KeyPair
-from volnix.types.msgs import Msg
 from volnix.consensus.evidence import EvidencePool
 from volnix.consensus.rounds import ConsensusEngine, Decision
 from volnix.consensus.validator_set import increment_proposer_priority
 from volnix.crypto.hashing import hash_obj
+from volnix.crypto.keys import KeyPair
 from volnix.node.faults import FaultController
 from volnix.node.mempool import Mempool
 from volnix.node.pace import AttemptPace
@@ -33,11 +33,11 @@ from volnix.types.block import (
     Commit,
     Header,
     PartSetHeader,
-    empty_block_id,
     evidence_hash,
     results_hash,
     txs_data_hash,
 )
+from volnix.types.msgs import Msg
 from volnix.types.tx import Tx
 from volnix.types.validator import ValidatorSet
 
@@ -50,7 +50,7 @@ class Node:
         data_dir: Path,
         genesis_path: Path,
         auto_declare: bool = False,  # STAND-ONLY helper; default off (traffic owns declares)
-        time_scale: float = 60.0,  # STAND-ONLY wall-clock compression
+        time_scale: float = 100.0,  # STAND-ONLY wall-clock compression (discrete modes)
     ) -> None:
         self.data_dir = data_dir
         self.genesis_path = genesis_path
@@ -86,10 +86,9 @@ class Node:
         """STAND-ONLY: inject genesis MsgDeclareParticipation so PoVB burns ANT (§5.4)."""
         if not self.auto_declare:
             return
-        from volnix.node.autodeclare import build_genesis_declare_tx
+        from volnix.node.autodeclare import build_genesis_declare_txs
 
-        tx = build_genesis_declare_tx(self)
-        if tx is not None:
+        for tx in build_genesis_declare_txs(self):
             self.mempool.insert(tx)
 
     def _mempool_has_declare(self) -> bool:
@@ -106,7 +105,7 @@ class Node:
         self.tx_index.flush()
 
     def _participation_ready(self) -> bool:
-        """Commit only with new MsgDeclareParticipation in mempool (§5.4 / 5.5-sim)."""
+        """Commit only with new MsgDeclareParticipation in mempool (§5.4)."""
         return self._mempool_has_declare()
 
     def subscribe(self, cb: Callable[[dict[str, Any]], Awaitable[None]]) -> None:
@@ -210,6 +209,8 @@ class Node:
         self.valsets.load()
 
         if self.blocks.get(0) is None:
+            # Cold start / reset: anchor sim clock to wall UTC, then +60s per height.
+            stamp_genesis_wall_time(self.app.state, genesis_block)
             self.blocks.append(genesis_block)
             self.results.append(BlockResults(height=0))
             self.valsets.append(0, self.app.validator_set)
@@ -221,6 +222,10 @@ class Node:
         tip_h = self.blocks.latest_height()
         tip = self.blocks.get(tip_h)
         assert tip is not None
+        block0 = self.blocks.get(0)
+        if block0 is not None:
+            # Keep chain genesis_time aligned with height-0 header (not a fresh wall stamp).
+            self.app.state.genesis_time = block0.header.time
 
         if tip_h == 0:
             # Genesis only — state already from init_chain; keep valset from genesis.
@@ -265,6 +270,21 @@ class Node:
 
     def broadcast_tx(self, tx: Tx) -> dict[str, Any]:
         with self._chain_lock:
+            result = self.mempool.insert(tx)
+            return {"code": result.code, "log": result.log, "hash": tx.tx_hash()}
+
+    def compose_and_broadcast(
+        self,
+        keypair: KeyPair,
+        messages: list[Msg],
+        *,
+        fee: int = 0,
+        gas_limit: int = 200_000,
+        memo: str = "",
+    ) -> dict[str, Any]:
+        """Sign with the next free sequence and insert atomically (concurrent operator calls)."""
+        with self._chain_lock:
+            tx = self.compose_tx(keypair, messages, fee=fee, gas_limit=gas_limit, memo=memo)
             result = self.mempool.insert(tx)
             return {"code": result.code, "log": result.log, "hash": tx.tx_hash()}
 
@@ -317,10 +337,14 @@ class Node:
         tx_results = [self.app.deliver_tx(tx) for tx in txs]
         next_set, _, _ = self.app.end_block()
         # Canon §5.4 / §6.2: no valid MsgDeclareParticipation → empty attempt, no height.
+        # §5.4 step 1: incorrect declares are discarded and do not participate further —
+        # do not put them back into the mempool (otherwise a single bad declare loops forever).
         if not any(r.valid for r in self.app.state.declares.values()):
             self.app.state.restore(snap)
             self.app.validator_set = vset_snap
             for tx in txs:
+                if any(m.type == "povb/MsgDeclareParticipation" for m in tx.body.messages):
+                    continue
                 self.mempool.insert(tx)
             return None
         app_hash = self.app.commit()

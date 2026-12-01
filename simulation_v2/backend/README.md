@@ -1,6 +1,6 @@
 # Volnix Simulator v2 — blockchain node (Python)
 
-Off-chain node that **simulates the real chain** under working canon **5.5-sim**
+Off-chain node that **simulates the real chain** under working canon **5.8-sim**
 ([`../docs/volnix_protocol.md`](../docs/volnix_protocol.md)). Greenfield: it does
 not wrap `simulation/` (v1). Go modules in `x/` are **not** the spec.
 
@@ -60,13 +60,13 @@ data/                         # runtime chain (gitignored)
 | `GENESIS_PATH` | `config/genesis.default.json` | genesis template |
 | `PORT` | `8001` | HTTP port |
 | `AUTO_PRODUCE` | `true` | start the produce loop on boot (pace from §6.2, not a fixed interval) |
-| `AUTO_DECLARE` | `false` | **STAND-ONLY:** enqueue genesis `MsgDeclareParticipation` each height. Canon 5.5-sim has **no** last_applied replay — without a fresh declare the height is **not finalized**. Set `true` only for lone-node demos/tests; leave `false` when `simulation_v2/traffic` owns `(b_i, s_i)` |
-| `TIME_SCALE` | `60` | **STAND-ONLY:** `wall_sleep = attempt_window / time_scale` (`1`…`3600`; live via `/api/v1/operator/time-scale`). Default 60 → canon minute ≈ 1 s wall-clock |
+| `AUTO_DECLARE` | `false` | **STAND-ONLY:** enqueue genesis `MsgDeclareParticipation` each height. Working canon has **no** last_applied replay — without a fresh declare the height is **not finalized**. Set `true` only for lone-node demos/tests; leave `false` when `simulation_v2/traffic` owns `(b_i, s_i)` |
+| `TIME_SCALE` | `100` | **STAND-ONLY:** `wall_sleep = attempt_window / time_scale` (modes `10/100/250/500/1000/10000`; live via `/api/v1/operator/time-scale`). Default 100 → canon minute ≈ 0.6 s wall-clock. Genesis height-0 is stamped with wall UTC on start/reset; later heights use sim time only |
 | `CORS_ORIGINS` | `*` | CORS |
 
 **Stand-only surfaces** (not on-chain canon): `AUTO_DECLARE`, `TIME_SCALE`, and `/api/v1/operator/*` (mint/tx/declare/verify/produce/pace). Use traffic or explicit txs for production-like runs.
 
-**PoVB burns (5.5-sim):** a height commits only with **new** `MsgDeclareParticipation` in the block (`f_i + b_i + s_i` paid from ANT). Without declares the
+**PoVB burns:** a height commits only with **new** `MsgDeclareParticipation` in the block (`f_i + b_i + s_i` paid from ANT). Without declares the
 node does **not** finalize the height (empty attempt). Entry fee `f_i = ⌊α · L_i⌋` with genesis
 `α = 1/50` → **20 000** micro-ANT (at `L_i = 1 LZN`). Full §6.3(5) package burns
 **920 000** micro (`f+b+s`) when the set updates.
@@ -75,11 +75,21 @@ Canonical time in the header advances `BaseBlockTime` (60s) per finalized height
 Canonical attempt window `T` is adaptive (§6.2). Stand `time_scale` only compresses wall-clock
 (`wall_sleep_sec` / compat `produce_interval_sec` on `/api/v1/chain/summary`). Traffic polls that field.
 
-## Genesis (canon §6.3)
+## Genesis (stand bootstrap)
 
-One validator, no ZKP, **1 LZN** activated, **genesis ANT = `epoch_blocks × lzn_activated`**
+**Stand deviation from canon §6.3 sole genesis member:** the demo stand boots **3** genesis
+validators (`app_state.genesis_validators[]`) so CometBFT-style proposer rotation is visible
+from height 1. Each has no ZKP, **1 LZN** activated, **genesis ANT = `epoch_blocks × lzn_activated`**
 (stand: **108 ANT** at `EpochBlocks = 108`; canon etalon **10 080** when `EpochBlocks = 10080`),
-**0 WRT** premint (§6.3), `chain_id = volnix-sim-2`. WRT appears only via block subsidy.
+**0 WRT** premint, `chain_id = volnix-sim-2`. WRT appears only via block subsidy.
+
+`AUTO_DECLARE` / traffic liveness enqueue a declare **per** genesis validator so PoVB does not
+collapse the set back to size 1 (set membership = passers of that height). Cap remains
+`max_active_validators` **K = 150** (DAO bound up to 500). Organic ZKP validators still join
+via declare → EndBlocker.
+
+Singular `genesis_validator` in a custom genesis file is still accepted (one member).
+
 Parameters: stand-temporary `EpochBlocks = 108` (canon etalon remains `10080`), `HalvingInterval = 2100000`, `λ = 1/3`,
 `α = 1/50`, `K = 150`, `max_active_suppliers = 108`,
 `SUPPLIER_MIN_EPOCH_INCOME (X) = 1008 WRT` (constitutional, §5.6).

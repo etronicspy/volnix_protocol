@@ -1,8 +1,9 @@
-"""WRT P&L: wealth_wrt, reservation pricing, NPV market gates, MTM growth."""
+"""WRT P&L: wealth_wrt, break-even fuel pricing, persona declare tolerance, growth."""
 
 from __future__ import annotations
 
 import sys
+from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -13,12 +14,11 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from volnix_traffic.agent import (
-    MIN_ORDER,
     SCALE,
     EnrichmentAgent,
-    _ant_reservation,
 )
 from volnix_traffic.enrichment import forecast_validator, wealth_wrt
+from volnix_traffic.persona import balanced_persona
 from volnix_traffic.profit import (
     ROLE_SUPPLIER,
     ROLE_VALIDATOR,
@@ -26,9 +26,11 @@ from volnix_traffic.profit import (
     MarketSnapshot,
 )
 from volnix_traffic.registry import KIND_ENRICHMENT, BotWallet
+from volnix_traffic.valuation import ant_floor_supplier, ant_value_validator
 
 ALPHA = Fraction(1, 50)
 LAM = Fraction(1, 3)
+BALANCED = balanced_persona()
 
 
 def _wallet(role: str = ROLE_VALIDATOR, address: str = "volnix1val") -> BotWallet:
@@ -54,6 +56,12 @@ def _snap(**kwargs) -> MarketSnapshot:
     )
     base.update(kwargs)
     return MarketSnapshot(**base)
+
+
+def _value(snap: MarketSnapshot, l_i: int = SCALE) -> int:
+    return ant_value_validator(
+        l_i, snap, [], BALANCED, address="volnix1val", alpha=ALPHA, lam=LAM, k=150
+    ).value
 
 
 def test_wealth_wrt_marks_inventory():
@@ -144,22 +152,20 @@ def test_forecast_validator_does_not_clamp_negative_net():
         assert fc.net < 0
 
 
-def test_growth_wrt_mtm_rises_with_ant_inventory():
-    ag = EnrichmentAgent(_wallet())
+def test_growth_tracks_score_wealth_delta():
+    ag = EnrichmentAgent(_wallet(), persona=BALANCED)
     snap = _snap(ant_price=100 * SCALE, lzn_price=SCALE)
-    # First mark at cash-only wealth
     view0 = AccountView(address="volnix1val", role=ROLE_VALIDATOR, wrt=SCALE, ant=0)
     ag._update_growth(wealth_wrt(view0, snap), height=1)
     assert ag.growth_wrt == 0
-    # Same cash, more ANT → MTM growth positive
     view1 = AccountView(address="volnix1val", role=ROLE_VALIDATOR, wrt=SCALE, ant=50_000)
     ag._update_growth(wealth_wrt(view1, snap), height=2)
     assert ag.growth_wrt == (50_000 * 100 * SCALE) // SCALE
 
 
 @pytest.mark.asyncio
-async def test_supplier_ask_uses_private_value_not_reservation_cap():
-    """Free market: ask = private/last/mid × shade; no hard reservation ceiling."""
+async def test_supplier_ask_follows_sell_through_floor():
+    """Early in the epoch the ask stays near the reference; no fixed reservation cap."""
     wallet = BotWallet(
         seed="s0",
         address="volnix1sup",
@@ -167,32 +173,23 @@ async def test_supplier_ask_uses_private_value_not_reservation_cap():
         kind=KIND_ENRICHMENT,
         verified=True,
     )
-    ag = EnrichmentAgent(wallet)
+    ag = EnrichmentAgent(wallet, persona=BALANCED)
     ag.strategy.ask_shade = 2.0
     view = AccountView(address="volnix1sup", role=ROLE_SUPPLIER, wrt=SCALE, ant=100_000)
-    # Empty book mid; last trade anchors the quote.
-    snap = _snap(
-        ant_price=0,
-        last_ant_price=100 * SCALE,
-        block_reward=50 * SCALE,
-        lambda_f=1 / 3,
-        l_total=SCALE,
-    )
-    reservation = _ant_reservation(snap, SCALE)
+    snap = _snap(ant_price=0, last_ant_price=100 * SCALE, n_suppliers=1)
     client = AsyncMock()
     with patch("volnix_traffic.agent.actions.place_order", new_callable=AsyncMock) as place:
         place.return_value = True
         ok = await ag._maybe_market(client, view, snap, {})
     assert ok is True
     px = place.await_args.kwargs["price"]
-    assert px == max(1, int(100 * SCALE * 2.0))
-    assert px > reservation  # no hard cap at reservation
+    assert px == ant_floor_supplier(200 * SCALE, snap, 100_000, BALANCED)
+    assert 190 * SCALE < px <= 200 * SCALE
 
 
 @pytest.mark.asyncio
-async def test_validator_crosses_ask_within_reservation_when_npv_positive():
-    ag = EnrichmentAgent(_wallet())
-    # Enough WRT to buy corridor fuel (~λL) at the ask.
+async def test_validator_crosses_ask_below_break_even():
+    ag = EnrichmentAgent(_wallet(), persona=BALANCED)
     view = AccountView(
         address="volnix1val",
         role=ROLE_VALIDATOR,
@@ -201,45 +198,10 @@ async def test_validator_crosses_ask_within_reservation_when_npv_positive():
         lzn_activated=SCALE,
         ant=0,
     )
-    snap = _snap(ant_price=100 * SCALE, block_reward=50 * SCALE)
-    reservation = _ant_reservation(snap, SCALE)
-    ask_px = max(1, reservation - 10 * SCALE)
-    book = {
-        "asks": [{"order_id": "a1", "owner": "volnix1sup", "price": ask_px, "remaining": SCALE}],
-        "bids": [],
-    }
-    client = AsyncMock()
-    with patch("volnix_traffic.agent.actions.place_order", new_callable=AsyncMock) as place:
-        place.return_value = True
-        ok = await ag._maybe_market(
-            client,
-            view,
-            snap,
-            {},
-            ant_orderbook=book,
-        )
-    assert ok is True
-    first = place.await_args_list[0].kwargs
-    assert first["market"] == "ANT/WRT"
-    assert first["side"] == "BUY"
-    assert first["price"] == ask_px
-
-
-@pytest.mark.asyncio
-async def test_validator_fuel_crosses_ask_above_reservation():
-    """Fuel-for-mine pays best ask even when above private reservation."""
-    ag = EnrichmentAgent(_wallet())
-    view = AccountView(
-        address="volnix1val",
-        role=ROLE_VALIDATOR,
-        wrt=200 * SCALE,
-        lzn=0,
-        lzn_activated=SCALE,
-        ant=0,
-    )
-    snap = _snap(ant_price=100 * SCALE, block_reward=50 * SCALE)
-    reservation = _ant_reservation(snap, SCALE)
-    ask_px = reservation + 50 * SCALE
+    snap = _snap(ant_price=10 * SCALE)
+    value = _value(snap)
+    assert value > 0
+    ask_px = value // 2
     book = {
         "asks": [{"order_id": "a1", "owner": "volnix1sup", "price": ask_px, "remaining": SCALE}],
         "bids": [],
@@ -249,20 +211,44 @@ async def test_validator_fuel_crosses_ask_above_reservation():
         place.return_value = True
         ok = await ag._maybe_market(client, view, snap, {}, ant_orderbook=book)
     assert ok is True
-    ant_buys = [
-        c
-        for c in place.await_args_list
-        if c.kwargs.get("market") == "ANT/WRT" and c.kwargs.get("amount", 0) > 0
-    ]
-    assert ant_buys
-    assert ant_buys[0].kwargs["price"] == ask_px
-    assert ask_px > reservation
+    first = place.await_args_list[0].kwargs
+    assert first["market"] == "ANT/WRT"
+    assert first["side"] == "BUY"
+    assert first["price"] == ask_px
 
 
 @pytest.mark.asyncio
-async def test_validator_buys_mine_fuel_even_when_npv_rejects():
-    """Fuel-for-mine bypasses NPV so validators can keep declaring."""
-    ag = EnrichmentAgent(_wallet())
+async def test_validator_never_pays_above_break_even():
+    """An ask above break-even is not crossed; a resting bid sits below value."""
+    ag = EnrichmentAgent(_wallet(), persona=BALANCED)
+    view = AccountView(
+        address="volnix1val",
+        role=ROLE_VALIDATOR,
+        wrt=10_000 * SCALE,
+        lzn=0,
+        lzn_activated=SCALE,
+        ant=0,
+    )
+    snap = _snap(ant_price=10 * SCALE)
+    value = _value(snap)
+    ask_px = value * 3
+    book = {
+        "asks": [{"order_id": "a1", "owner": "volnix1sup", "price": ask_px, "remaining": SCALE}],
+        "bids": [],
+    }
+    client = AsyncMock()
+    with patch("volnix_traffic.agent.actions.place_order", new_callable=AsyncMock) as place:
+        place.return_value = True
+        await ag._maybe_market(client, view, snap, {}, ant_orderbook=book)
+    ant_buys = [c for c in place.await_args_list if c.kwargs.get("market") == "ANT/WRT"]
+    assert ant_buys
+    assert all(c.kwargs["price"] <= value for c in ant_buys)
+
+
+@pytest.mark.asyncio
+async def test_validator_skips_ant_when_declare_cannot_pay():
+    """No subsidy and no fees worth burning for → fuel is worth 0 WRT → no ANT buy."""
+    ag = EnrichmentAgent(_wallet(), persona=BALANCED)
     view = AccountView(
         address="volnix1val",
         role=ROLE_VALIDATOR,
@@ -271,44 +257,11 @@ async def test_validator_buys_mine_fuel_even_when_npv_rejects():
         lzn_activated=SCALE,
         ant=0,
     )
-    snap = _snap(ant_price=50 * SCALE, lzn_price=1 * SCALE, block_reward=50 * SCALE)
+    snap = _snap(ant_price=50 * SCALE, block_reward=0)
     client = AsyncMock()
     with (
-        patch.object(ag, "_declare_npv", return_value=False),
-        patch("volnix_traffic.agent.actions.place_order", new_callable=AsyncMock) as place,
-    ):
-        place.return_value = True
-        await ag._maybe_market(client, view, snap, {})
-    ant_buys = [
-        c
-        for c in place.await_args_list
-        if c.kwargs.get("market") == "ANT/WRT" and c.kwargs.get("amount", 0) > 0
-    ]
-    assert ant_buys
-    assert ant_buys[0].kwargs["side"] == "BUY"
-
-
-@pytest.mark.asyncio
-async def test_validator_skips_buffer_ant_buy_when_not_profitable():
-    """Already have mine fuel: speculative buffer needs expected_wrt >= 0."""
-    from volnix_traffic.compete import entry_burn
-
-    ag = EnrichmentAgent(_wallet())
-    activated = SCALE
-    f_i = entry_burn(activated, ALPHA)
-    mine_fuel = f_i + max(1, int(float(LAM) * activated)) + 1
-    view = AccountView(
-        address="volnix1val",
-        role=ROLE_VALIDATOR,
-        wrt=100 * SCALE,
-        lzn=0,
-        lzn_activated=activated,
-        ant=mine_fuel,  # corridor covered — only buffer remains
-    )
-    snap = _snap(ant_price=50 * SCALE, lzn_price=1 * SCALE, block_reward=50 * SCALE)
-    client = AsyncMock()
-    with (
-        patch.object(ag, "_declare_npv", return_value=False),
+        patch("volnix_traffic.agent.FEE_PER_TX", 0),
+        patch("volnix_traffic.valuation.FEE_PER_TX", 0),
         patch("volnix_traffic.agent.actions.place_order", new_callable=AsyncMock) as place,
     ):
         place.return_value = True
@@ -321,13 +274,7 @@ async def test_validator_skips_buffer_ant_buy_when_not_profitable():
     assert ant_buys == []
 
 
-@pytest.mark.asyncio
-async def test_tick_declares_even_when_declare_npv_would_reject():
-    """Chain liveness: declare whenever pick_declare succeeds — NPV not consulted."""
-    from volnix_traffic.compete import DeclarePick
-
-    ag = EnrichmentAgent(_wallet())
-    ag.flip_confirm_ticks = 99
+async def _tick_with_pick(ag: EnrichmentAgent, pick) -> object:
     snap = _snap()
     row = {
         "address": "volnix1val",
@@ -337,11 +284,9 @@ async def test_tick_declares_even_when_declare_npv_would_reject():
         "lzn": 0,
         "lzn_activated": SCALE,
     }
-    pick = DeclarePick(b_i=1, s_i=1, enter=True, expected_wrt=-10_000, f_i=20_000)
     client = AsyncMock()
     with (
         patch("volnix_traffic.agent.pick_declare", return_value=pick),
-        patch.object(ag, "_declare_npv", return_value=False),
         patch("volnix_traffic.agent.actions.declare", new_callable=AsyncMock) as decl,
         patch.object(ag, "_maybe_market", new_callable=AsyncMock, return_value=False),
     ):
@@ -364,8 +309,32 @@ async def test_tick_declares_even_when_declare_npv_would_reject():
             enable_declare=True,
             enable_role_flip=False,
         )
-    assert out.declared is True
-    decl.assert_awaited_once()
+    return out
+
+
+@pytest.mark.asyncio
+async def test_aggressive_declares_small_loss_conservative_does_not():
+    from volnix_traffic.compete import DeclarePick
+
+    # f_i = 0.02 ANT at 50 WRT/ANT → entry cost 1 WRT; loss of 0.5 WRT per block.
+    pick = DeclarePick(b_i=1, s_i=1, enter=True, expected_wrt=-SCALE // 2, f_i=20_000)
+    aggressive = replace(BALANCED, archetype="aggressive", risk_aversion=0.1)
+    conservative = replace(BALANCED, archetype="conservative", risk_aversion=0.9)
+
+    out_a = await _tick_with_pick(EnrichmentAgent(_wallet(), persona=aggressive), pick)
+    out_c = await _tick_with_pick(EnrichmentAgent(_wallet(), persona=conservative), pick)
+    assert out_a.declared is True
+    assert out_c.declared is False
+
+
+@pytest.mark.asyncio
+async def test_no_declare_when_package_cannot_enter_set():
+    """f_i burns even outside the set, so a non-entering declare only loses WRT."""
+    from volnix_traffic.compete import DeclarePick
+
+    pick = DeclarePick(b_i=1, s_i=1, enter=False, expected_wrt=-1, f_i=20_000)
+    out = await _tick_with_pick(EnrichmentAgent(_wallet(), persona=BALANCED), pick)
+    assert out.declared is False
 
 
 @pytest.mark.asyncio
@@ -381,7 +350,7 @@ async def test_tick_declares_before_flip_request():
         verified=True,
         genesis=False,
     )
-    ag = EnrichmentAgent(wallet)
+    ag = EnrichmentAgent(wallet, persona=BALANCED)
     ag.flip_confirm_ticks = 1
     ag.flip_streak = 1
     ag.flip_target = ROLE_SUPPLIER
@@ -434,6 +403,55 @@ async def test_tick_declares_before_flip_request():
     decl.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+async def test_flip_forecast_starts_from_cash_and_ignores_illiquid_holdings():
+    """Unsellable LZN is abandoned on flip (cost 0); the new role is forecast from WRT only."""
+    wallet = BotWallet(seed="s9", address="volnix1sup", role=ROLE_SUPPLIER, kind=KIND_ENRICHMENT)
+    ag = EnrichmentAgent(wallet, persona=BALANCED)
+    seen = []
+
+    def fake_forecast(view, *args, **kwargs):
+        seen.append(view)
+        net = 1_000 * SCALE if view.lzn == 0 and view.ant == 0 else 0
+        return {
+            ROLE_VALIDATOR: type("F", (), {"net": net})(),
+            ROLE_SUPPLIER: type("F", (), {"net": 0})(),
+        }
+
+    row = {
+        "address": "volnix1sup",
+        "role": ROLE_SUPPLIER,
+        "wrt": 5 * SCALE,
+        "ant": 0,
+        "lzn": 44 * SCALE,
+        "lzn_activated": 0,
+    }
+    with patch("volnix_traffic.agent.forecast_roles", side_effect=fake_forecast):
+        await ag.tick(
+            AsyncMock(),
+            height=1,
+            snap=_snap(lzn_price=226 * SCALE),
+            row=row,
+            rivals=[],
+            board=[],
+            alpha=ALPHA,
+            lam=LAM,
+            k=150,
+            n_suppliers=5,
+            n_validators=1,
+            min_suppliers=1,
+            min_validators=1,
+            enable_market=False,
+            enable_declare=False,
+            enable_role_flip=True,
+            lzn_orderbook={"bids": [], "asks": []},
+        )
+    cash_views = [v for v in seen if v.lzn == 0 and v.ant == 0]
+    assert cash_views and cash_views[0].role == ROLE_VALIDATOR
+    assert ag.flip_target == ROLE_VALIDATOR
+    assert ag.flip_streak == 1
+
+
 def test_declare_npv_allows_any_non_negative_expected_wrt():
     from volnix_traffic.compete import DeclarePick
 
@@ -453,7 +471,6 @@ def test_declare_npv_allows_any_non_negative_expected_wrt():
             k=150,
             snap=snap,
             ant_price=50 * SCALE,
-            wealth=100 * SCALE,
         )
 
 
@@ -476,5 +493,4 @@ def test_declare_npv_rejects_negative_expected_wrt():
             k=150,
             snap=snap,
             ant_price=50 * SCALE,
-            wealth=100 * SCALE,
         )

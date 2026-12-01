@@ -191,16 +191,55 @@ def test_b_zero_no_reward_share():
     assert st.accounts[addrs[1]].wrt == before[addrs[1]]
 
 
-def test_fee_burn_when_b_zero_set_not_updated():
+def test_last_earners_saved_on_set_updated():
+    st, vset = _state_with_validators(1, SCALE, 2 * SCALE)
+    addr = list(st.accounts)[0]
+    st.declares[addr] = DeclareRecord(validator=addr, b_i=500_000, s_i=400_000)
+    _, _, trace = process_endblocker(st, vset)
+    assert trace["set_updated"] is True
+    assert st.last_earners == {addr: 500_000}
+
+
+def test_subsidy_and_fees_use_last_earners_when_set_not_updated():
+    """Canon 5.8-sim: every height mints; F redistributed; never burn WRT."""
+    st, vset = _state_with_validators(1, SCALE, 2 * SCALE)
+    addr = list(st.accounts)[0]
+    # Successful height → last_earners
+    st.declares[addr] = DeclareRecord(validator=addr, b_i=500_000, s_i=400_000)
+    process_endblocker(st, vset)
+    assert st.last_earners == {addr: 500_000}
+
+    # Failed step 6 (under floor)
+    st.declares = {addr: DeclareRecord(validator=addr, b_i=0, s_i=SCALE // 2)}
+    st.accounts[addr].ant = 2 * SCALE  # restore after prior burns
+    _, _, trace = process_endblocker(st, vset)
+    assert trace["set_updated"] is False
+    assert st.last_earners == {addr: 500_000}
+
+    st.params.base_block_reward = 50_000_000
+    st.height = 2
+    supply_before = st.wrt_supply
+    wrt_before = st.accounts[addr].wrt
+    events = distribute_rewards(st, fee_pool=1_000)
+    assert st.wrt_supply == supply_before + 50_000_000
+    assert st.accounts[addr].wrt == wrt_before + 50_000_000 + 1_000
+    assert any(e.type == "consensus.reward_distributed" for e in events)
+    assert any(e.type == "consensus.fee_distributed" for e in events)
+    assert not any(e.type == "consensus.fee_burned" for e in events)
+
+
+def test_no_fee_burn_without_last_earners():
+    """Before any successful set: no earners → no mint/distrib, still no WRT burn."""
     st, vset = _state_with_validators(1, SCALE, SCALE)
     addr = list(st.accounts)[0]
     st.declares[addr] = DeclareRecord(validator=addr, b_i=0, s_i=SCALE // 2)
     _, _, trace = process_endblocker(st, vset)
     assert trace["set_updated"] is False
+    assert st.last_earners == {}
     st.wrt_supply = 5_000_000
     events = distribute_rewards(st, fee_pool=1000)
-    assert st.wrt_supply == 5_000_000 - 1000
-    assert any(e.type == "consensus.fee_burned" for e in events)
+    assert st.wrt_supply == 5_000_000
+    assert not any(e.type == "consensus.fee_burned" for e in events)
 
 
 def test_priority_integer_cross_multiply_equal_ratios():

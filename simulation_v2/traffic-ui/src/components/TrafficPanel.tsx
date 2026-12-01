@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ApiError, formatMicro, trafficApi } from '../lib/api'
-import type { TrafficAgentStatus, TrafficStatus } from '../types/api'
+import { ApiError, formatChainTime, formatMicro, trafficApi } from '../lib/api'
+import type { PersonaArchetype, TrafficAgentStatus, TrafficPersona, TrafficStatus } from '../types/api'
 import { HashLink } from './HashLink'
 import styles from './TrafficPanel.module.css'
 
@@ -20,11 +20,28 @@ function roleLabel(role: string): string {
   return role
 }
 
+const PERSONA_LABELS: Record<PersonaArchetype, string> = {
+  conservative: 'осторожный',
+  balanced: 'сбалансированный',
+  aggressive: 'агрессивный',
+  patient_trader: 'терпеливый трейдер',
+}
+
+function personaTitle(p: TrafficPersona): string {
+  return [
+    `риск-аверсия ${p.risk_aversion.toFixed(2)}`,
+    `горизонт ${p.horizon_blocks} бл.`,
+    `терпение ${p.patience.toFixed(2)}`,
+    `резерв WRT ${(p.cash_reserve_frac * 100).toFixed(0)}%`,
+    `инерция ${p.inertia.toFixed(2)}`,
+    `оптимизм ${(p.optimism * 100).toFixed(0)}%`,
+  ].join(' · ')
+}
+
 function sortAgents(agents: TrafficAgentStatus[]): TrafficAgentStatus[] {
   return [...agents].sort((a, b) => {
     if (Boolean(a.genesis) !== Boolean(b.genesis)) return a.genesis ? -1 : 1
-    if (a.enter !== b.enter) return a.enter ? -1 : 1
-    return (b.expected_wrt ?? 0) - (a.expected_wrt ?? 0)
+    return (b.wrt ?? 0) - (a.wrt ?? 0)
   })
 }
 
@@ -144,9 +161,7 @@ export function TrafficPanel() {
             ) : (
               <span className="muted">—</span>
             )}
-          </p>
-          <p className={styles.hint}>
-            Release оставляет только genesis: он лишь объявляет участие, чтобы шли блоки. Burn снова включает всех ботов.
+            {online && status.chain_time ? ` · ${formatChainTime(status.chain_time)}` : ''}
           </p>
           <div className={styles.actions}>
             <button
@@ -226,10 +241,6 @@ export function TrafficPanel() {
             {floor ? ` (пол ${floor.min_suppliers})` : ''} · валидаторы {floor?.validators ?? 0}
             {floor ? ` (пол ${floor.min_validators})` : ''}
           </p>
-          <p className={styles.hint}>
-            Пул enrichment из настроек (до {targetBots}). Пол: хотя бы по одному поставщику и
-            валидатору.
-          </p>
         </section>
 
         <section
@@ -245,10 +256,6 @@ export function TrafficPanel() {
           <p className={styles.meta}>
             Все кошельки: граждане {citizens}/{targetCitizens} · боты {enrichment}/{targetBots}
           </p>
-          <p className={styles.hint}>
-            Имитация траты денег: любой кошелёк со свободным WRT может послать перевод. Intensity
-            задаёт, какая доля тратит за блок. Подтверждает узел.
-          </p>
         </section>
 
         <section className={styles.card} title="Genesis-кошелёк сразу ведёт enrichment-бот">
@@ -259,7 +266,6 @@ export function TrafficPanel() {
           <p className={styles.meta}>
             {genesis?.address ? <HashLink address={genesis.address} /> : <span className="muted">—</span>}
           </p>
-          <p className={styles.hint}>Seed genesis закреплён за первым enrichment-агентом.</p>
         </section>
 
         <section
@@ -271,9 +277,6 @@ export function TrafficPanel() {
           <p className={styles.meta}>
             Осмотр {peerMin}–{peerMax} чужих стратегий за шаг
           </p>
-          <p className={styles.hint}>
-            Каждый агент считает свой P&amp;L вперёд и может скопировать более удачную карточку.
-          </p>
         </section>
 
         <section
@@ -281,10 +284,6 @@ export function TrafficPanel() {
           title="Темп экономики. Доля кошельков, которые тратят WRT за блок"
         >
           <div className={styles.title}>Intensity</div>
-          <p className={styles.hint}>
-            Темп экономики: какая доля всех кошельков тратит WRT за блок (0 — никто, 10 — все со
-            свободным балансом). Значение из <code>/intensity</code>.
-          </p>
           <div className={styles.intensityRow}>
             <input
               id="traffic-intensity"
@@ -310,10 +309,6 @@ export function TrafficPanel() {
 
         <section className={`${styles.card} ${styles.cardWide}`}>
           <div className={styles.title}>Таблица агентов</div>
-          <p className={styles.hint}>
-            Ожидаемый WRT — прогноз агента. Ставка / сжигание — последние <code>s_i</code> /{' '}
-            <code>b_i</code>. Кошелёк открывается в проводнике.
-          </p>
           {agents.length === 0 ? (
             <p className="muted">Агентов пока нет — запустите трафик и дождитесь тика.</p>
           ) : (
@@ -323,6 +318,10 @@ export function TrafficPanel() {
                   <tr>
                     <th>Кошелёк</th>
                     <th>Роль</th>
+                    <th>Характер</th>
+                    <th>WRT</th>
+                    <th>Ликвидно</th>
+                    <th>Прирост</th>
                     <th>Ожидаемый WRT</th>
                     <th>Ставка / сжигание</th>
                     <th>Набор</th>
@@ -339,6 +338,12 @@ export function TrafficPanel() {
                         </span>
                       </td>
                       <td>{roleLabel(a.role)}</td>
+                      <td title={a.persona ? personaTitle(a.persona) : undefined}>
+                        {a.persona ? PERSONA_LABELS[a.persona.archetype] ?? a.persona.archetype : '—'}
+                      </td>
+                      <td className="mono">{formatMicro(a.wrt ?? 0)}</td>
+                      <td className="mono">{formatMicro(a.liquidation_wrt ?? 0)}</td>
+                      <td className="mono">{formatMicro(a.growth_wrt)}</td>
                       <td className="mono">{formatMicro(a.expected_wrt)}</td>
                       <td className="mono">
                         {formatMicro(a.s_i)} / {formatMicro(a.b_i)}

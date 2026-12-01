@@ -50,6 +50,15 @@ export function formatMicro(micro: number | string | undefined | null, digits = 
   })
 }
 
+/** Format chain header time (sim UTC). */
+export function formatChainTime(iso: string | undefined | null): string {
+  if (!iso) return '—'
+  const cleaned = iso.replace('T', ' ').replace(/\.\d+/, '')
+  if (cleaned.endsWith('Z')) return `${cleaned.slice(0, -1)} UTC`
+  if (cleaned.endsWith('+00:00')) return `${cleaned.slice(0, -6)} UTC`
+  return `${cleaned} UTC`
+}
+
 /** Whole tokens → micro-units. Empty or invalid returns null. */
 export function tokensToMicro(input: string): number | null {
   const t = input.trim().replace(',', '.')

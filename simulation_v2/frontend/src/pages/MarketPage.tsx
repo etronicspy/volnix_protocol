@@ -6,17 +6,33 @@ import { useMempool } from '../hooks/useMempool'
 import { cancelIds, pendingPlaces } from '../lib/pending'
 import type { PendingPlace } from '../lib/pending'
 import { HashLink } from '../components/HashLink'
+import { CandleChart } from '../components/market/CandleChart'
 import { Badge } from '../components/ui/Badge'
 import { DataTable } from '../components/ui/DataTable'
 import { Page } from '../components/ui/Page'
 import { Panel } from '../components/ui/Panel'
-import type { BookLevel, OrderBook, TradeRow } from '../types/api'
+import type { BookLevel, CandleResponse, OrderBook, TradeRow } from '../types/api'
+
+const INTERVALS = [
+  { sec: 60, label: '1m' },
+  { sec: 300, label: '5m' },
+  { sec: 900, label: '15m' },
+  { sec: 3600, label: '1h' },
+] as const
 
 export function MarketPage() {
   const { chainTick, mempoolTick } = useLive()
   const [market, setMarket] = useState('ANT/WRT')
+  const [interval, setInterval] = useState<(typeof INTERVALS)[number]['sec']>(60)
   const book = useFetch<OrderBook>(`/api/v1/market/orderbook?market=${encodeURIComponent(market)}`, chainTick)
-  const trades = useFetch<{ trades: TradeRow[] }>('/api/v1/market/trades?tail=40', chainTick)
+  const candles = useFetch<CandleResponse>(
+    `/api/v1/market/candles?market=${encodeURIComponent(market)}&interval=${interval}`,
+    chainTick,
+  )
+  const trades = useFetch<{ trades: TradeRow[] }>(
+    `/api/v1/market/trades?tail=40&market=${encodeURIComponent(market)}`,
+    chainTick,
+  )
   const mempool = useMempool(mempoolTick)
   const dropping = useMemo(() => cancelIds(mempool.txs), [mempool.txs])
   const placing = useMemo(() => pendingPlaces(mempool.txs, market), [mempool.txs, market])
@@ -38,10 +54,27 @@ export function MarketPage() {
             {m}
           </button>
         ))}
+        {INTERVALS.map((item) => (
+          <button
+            key={item.sec}
+            type="button"
+            className={`btn ${interval === item.sec ? '' : 'secondary'}`}
+            onClick={() => setInterval(item.sec)}
+          >
+            {item.label}
+          </button>
+        ))}
       </div>
 
       {book.error ? <p className="error">{book.error}</p> : null}
-      {mempool.rejects.length ? <p className="error">{mempool.rejects.join(' · ')}</p> : null}
+      {candles.error ? <p className="error">{candles.error}</p> : null}
+
+      <Panel title={`${market} · chain time`}>
+        {candles.loading && !candles.data ? <p className="muted">Loading…</p> : null}
+        {candles.data ? (
+          <CandleChart candles={candles.data.candles} fitKey={`${market}:${interval}`} />
+        ) : null}
+      </Panel>
 
       <div className="grid-2">
         <Panel title="Asks (sell)">

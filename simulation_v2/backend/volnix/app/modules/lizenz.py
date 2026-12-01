@@ -49,12 +49,8 @@ def max_allowed_activated(state: AppState, address: str) -> int:
     if share_cap_exempt(state, address):
         return _UNLIMITED
     t0 = _others_activated(state, address)
-    # Max X ≥ 0 with X ≤ ⌊(t0 + X) / 3⌋  ⇒  X ≤ ⌊t0 / 2⌋.
-    best = 0
-    for x in range(0, t0 // 2 + 2):
-        if x <= (t0 + x) // 3:
-            best = x
-    return best
+    # Max X ≥ 0 with X ≤ ⌊(t0 + X) / 3⌋  ⇒  X = ⌊t0 / 2⌋ (closed form; avoid O(t0) scan).
+    return t0 // 2
 
 
 def activation_headroom(state: AppState, address: str) -> int:

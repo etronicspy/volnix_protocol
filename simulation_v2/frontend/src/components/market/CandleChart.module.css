@@ -1,0 +1,40 @@
+.wrap {
+  position: relative;
+  height: 420px;
+}
+
+.chart {
+  height: 100%;
+}
+
+.legend {
+  position: absolute;
+  z-index: 2;
+  top: 0.35rem;
+  left: 0.5rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.8rem;
+  max-width: calc(100% - 4.5rem);
+  pointer-events: none;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  line-height: 1.35;
+  color: var(--ink-muted);
+}
+
+.up {
+  color: var(--ok);
+}
+
+.down {
+  color: var(--bad);
+}
+
+.empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 220px;
+  color: var(--ink-muted);
+}

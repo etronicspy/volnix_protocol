@@ -38,10 +38,13 @@ async def websocket_endpoint(ws: WebSocket) -> None:
     await hub.connect(ws)
     node = ws.app.state.node
     try:
+        tip = node.blocks.get(node.app.state.height) if node.app.state.height >= 0 else None
+        chain_time = tip.header.time if tip is not None else node.app.state.genesis_time
         await ws.send_json(
             {
                 "type": "init",
                 "height": node.app.state.height,
+                "time": chain_time,
                 "chain_id": node.app.state.chain_id,
                 "app_hash": node.app.state.app_hash(),
             }

@@ -10,12 +10,15 @@ def test_auto_declare_burns_entry_and_bs(node, genesis_kp):
     before = acc.ant
     block = node.produce_block()
     assert block is not None
-    assert len(block.data.get("txs", [])) == 1
+    # One declare tx per genesis validator (stand multi-proposer bootstrap).
+    assert len(block.data.get("txs", [])) == len(node.app.state.genesis_validators)
     povb = node.app.state.last_povb
     assert povb["set_updated"] is True
-    assert povb["declares"][0]["f_i"] == 20_000
-    assert povb["declares"][0]["b_i"] == 500_000
-    assert povb["declares"][0]["s_i"] == 400_000
+    by_addr = {d["validator"]: d for d in povb["declares"]}
+    d0 = by_addr[genesis_kp.address]
+    assert d0["f_i"] == 20_000
+    assert d0["b_i"] == 500_000
+    assert d0["s_i"] == 400_000
     # f + b + s = 920_000 micro
     assert node.app.state.accounts[genesis_kp.address].ant == before - 920_000
     res = node.results.get(1)
@@ -29,7 +32,7 @@ def test_auto_declare_burns_entry_and_bs(node, genesis_kp):
 
 
 def test_hold_height_without_declare(tmp_path, genesis_kp):
-    """No MsgDeclareParticipation → height not finalized (5.5-sim, no replay)."""
+    """No MsgDeclareParticipation → height not finalized (no last_applied replay)."""
     from tests.conftest import write_genesis
     from volnix.node.node import Node
 
@@ -202,8 +205,8 @@ def test_verify_supplier_and_epoch_boundary(fast_node, genesis_kp):
     # f_i + b_i + s_i burned each height; epoch wipe keeps the validator remainder.
     burn_per_height = 20_000 + 400_000 + 200_000
     assert fast_node.app.state.accounts[genesis_kp.address].ant == 3 * SCALE - 3 * burn_per_height
-    # supplier received ANT_emit = L_total * epoch_blocks
-    assert fast_node.app.state.accounts[sup.address].ant == SCALE * 3
+    # supplier received ANT_emit = L_total * epoch_blocks (3 genesis × 1 LZN → L_total = 3 SCALE)
+    assert fast_node.app.state.accounts[sup.address].ant == 3 * SCALE * 3
 
 
 def test_failed_deliver_consumes_sequence(fast_node, genesis_kp):

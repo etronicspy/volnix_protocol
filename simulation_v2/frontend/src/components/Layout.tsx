@@ -11,8 +11,6 @@ import styles from './Layout.module.css'
 const NAV = [
   { to: '/', label: 'Overview', end: true },
   { to: '/blocks', label: 'Blocks' },
-  { to: '/wallets', label: 'Wallets' },
-  { to: '/validators', label: 'Validators' },
   { to: '/market', label: 'Market' },
   { to: '/epochs', label: 'Epochs' },
 ]
@@ -62,7 +60,7 @@ export function Layout() {
                 href={TRAFFIC_UI_URL}
                 target="_blank"
                 rel="noreferrer"
-                title="Пульт стенда: traffic, time scale, reset chain"
+                title="Пульт стенда: traffic, роли, кошельки, time scale, reset"
               >
                 Traffic ↗
               </a>

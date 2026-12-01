@@ -49,56 +49,72 @@ class Mempool:
         finally:
             acc.sequence = saved
 
+    def _has_pending_declare(self, sender: str) -> bool:
+        return any(
+            t.signer() == sender
+            and any(m.type == "povb/MsgDeclareParticipation" for m in t.body.messages)
+            for t in self.pending()
+        )
+
     def insert(self, tx: Tx) -> TxResult:
         result = self.check(tx)
         if result.code != 0:
             return result
         h = tx.tx_hash()
-        # replace-by-sender for declare
+        # One declare per sender per attempt. Replacing would leave a sequence gap
+        # that invalidates every later pending tx from the same signer.
         types = [m.type for m in tx.body.messages]
-        if "povb/MsgDeclareParticipation" in types:
-            sender = tx.signer()
-            drop = []
-            for existing_h in self._order:
-                existing = self._txs[existing_h]
-                if existing.signer() == sender and any(
-                    m.type == "povb/MsgDeclareParticipation" for m in existing.body.messages
-                ):
-                    drop.append(existing_h)
-            for d in drop:
-                self._txs.pop(d, None)
-                if d in self._order:
-                    self._order.remove(d)
+        if "povb/MsgDeclareParticipation" in types and self._has_pending_declare(tx.signer()):
+            return TxResult(
+                code=2,
+                log="declare already pending for sender",
+                gas_wanted=tx.auth_info.fee.gas_limit,
+                gas_used=0,
+            )
         if h not in self._txs:
             self._txs[h] = tx
             self._order.append(h)
         return result
 
     def reap(self, max_gas: int, max_bytes: int) -> list[Tx]:
-        items = list(self._txs.values())
-        # Preserve per-signer sequence order (send seq=n before declare seq=n+1).
-        items.sort(
-            key=lambda t: (
-                t.signer(),
-                self._signer_sequence(t),
-                -t.auth_info.fee.amount,
-                t.tx_hash(),
-            )
-        )
+        """Pack by fee competition (§5.2) while preserving per-signer sequence order.
+
+        Among each signer's next pending tx (lowest sequence not yet taken), pick the
+        highest fee that still fits gas/bytes; advance that signer; repeat.
+        """
+        by_signer: dict[str, list[Tx]] = {}
+        for tx in self._txs.values():
+            by_signer.setdefault(tx.signer(), []).append(tx)
+        for bucket in by_signer.values():
+            bucket.sort(key=lambda t: (self._signer_sequence(t), t.tx_hash()))
+
         selected: list[Tx] = []
         gas = 0
         size = 0
-        used: list[str] = []
-        for tx in items:
-            g = tx.auth_info.fee.gas_limit
-            s = len(tx.sign_bytes())
-            if gas + g > max_gas or size + s > max_bytes:
-                continue
-            selected.append(tx)
-            gas += g
-            size += s
-            used.append(tx.tx_hash())
-        for h in used:
+        next_idx = {signer: 0 for signer in by_signer}
+        while True:
+            ready: list[Tx] = []
+            for signer, bucket in by_signer.items():
+                i = next_idx[signer]
+                if i >= len(bucket):
+                    continue
+                tx = bucket[i]
+                g = tx.auth_info.fee.gas_limit
+                s = len(tx.sign_bytes())
+                if gas + g > max_gas or size + s > max_bytes:
+                    continue
+                ready.append(tx)
+            if not ready:
+                break
+            ready.sort(key=lambda t: (-t.auth_info.fee.amount, t.tx_hash()))
+            picked = ready[0]
+            selected.append(picked)
+            gas += picked.auth_info.fee.gas_limit
+            size += len(picked.sign_bytes())
+            next_idx[picked.signer()] += 1
+
+        for tx in selected:
+            h = tx.tx_hash()
             self._txs.pop(h, None)
             if h in self._order:
                 self._order.remove(h)

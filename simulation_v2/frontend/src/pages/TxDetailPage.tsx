@@ -2,6 +2,7 @@ import { useParams } from 'react-router-dom'
 import { useFetch } from '../hooks/useFetch'
 import { useLive } from '../hooks/useLive'
 import { useMempool } from '../hooks/useMempool'
+import { humanizeTxError } from '../lib/pending'
 import { HashLink } from '../components/HashLink'
 import { Badge } from '../components/ui/Badge'
 import { EventList } from '../components/ui/EventList'
@@ -49,9 +50,11 @@ export function TxDetailPage() {
               <>
                 <Stat label="Result" sm>
                   {data.result ? (
-                    <Badge tone={data.result.code === 0 ? 'ok' : 'bad'}>
-                      {data.result.code === 0 ? 'ok' : data.result.log}
-                    </Badge>
+                    data.result.code === 0 ? (
+                      <Badge tone="ok">ok</Badge>
+                    ) : (
+                      <Badge tone="bad">{humanizeTxError(data.result.log)}</Badge>
+                    )
                   ) : (
                     '—'
                   )}
@@ -62,6 +65,14 @@ export function TxDetailPage() {
               </>
             ) : null}
           </div>
+
+          {data?.result && data.result.code !== 0 && data.result.log ? (
+            <Panel title="Failure">
+              <pre className="pre muted" style={{ margin: 0, whiteSpace: 'pre-wrap' }}>
+                {data.result.log}
+              </pre>
+            </Panel>
+          ) : null}
 
           <Panel title="Messages">
             {pending ? <p className="muted">{pending.label}</p> : null}

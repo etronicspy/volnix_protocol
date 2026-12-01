@@ -1,5 +1,5 @@
 from volnix.app.modules.anteil import deliver_place
-from volnix.app.modules.bank import BankError, deliver_send
+from volnix.app.modules.bank import BankError, burn, deliver_send
 from volnix.app.modules.epoch import (
     is_boundary,
     lzn_epoch_amount,
@@ -31,6 +31,19 @@ def test_msgsend_rejects_ant_and_lzn():
     deliver_send(st, MsgSend(from_address="a", to_address="b", denom="uwrt", amount=3))
     assert st.accounts["a"].wrt == 7
     assert st.accounts["b"].wrt == 3
+
+
+def test_wrt_burn_forbidden():
+    st = AppState()
+    st.wrt_supply = 10
+    st.accounts["a"] = Account(address="a", wrt=10, role=Role.CITIZEN)
+    try:
+        burn(st, "a", "uwrt", 1)
+        raise AssertionError("WRT burn must be rejected")
+    except BankError as exc:
+        assert "cannot be burned" in str(exc)
+    assert st.accounts["a"].wrt == 10
+    assert st.wrt_supply == 10
 
 
 def test_citizen_may_sell_lzn():

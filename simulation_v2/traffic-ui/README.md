@@ -1,16 +1,17 @@
 # Volnix Traffic UI — simulation v2
 
-Отдельный пульт управления стендом `simulation_v2`. Explorer (`simulation_v2/frontend`, порт 5174)
-остаётся read-only; всё, что меняет цепь или экономику снаружи, живёт здесь:
+Пульт стенда `simulation_v2`. Explorer (`simulation_v2/frontend`, порт 5174) — только
+read-only цепь; wallet (`simulation_v2/wallet`, порт 5175) — личный кошелёк.
 
 | Секция | Куда ходит | Что делает |
 |--------|------------|------------|
-| Time scale | нода `GET /api/v1/operator/pace`, `POST /api/v1/operator/time-scale` | Стендовое ускорение `wall_sleep = T / scale` (1…3600×). Traffic следует за `produce_interval_sec` |
-| Reset chain | нода `POST /api/v1/operator/reset-chain`, затем traffic `POST /reset` | Сброс блокстора к genesis и очистка реестра ботов |
-| Traffic-панель | traffic `GET /status`, `POST /start|stop|tick|intensity|release|reset` | Запуск/пауза экономики, Intensity, Release/Burn, таблица агентов |
-| Кошельки | localStorage + traffic `GET /wallets`; нода `/api/v1/operator/*` (в т.ч. `mint`) и `/ws` | Список локальных сид-фраз и ботов; перевод, роль, declare, LZN, ордера, пополнение WRT из genesis |
+| Pace | нода `GET /api/v1/operator/pace`, `POST /api/v1/operator/time-scale` | Режимы ×10/100/250/500/1000/10000 |
+| Reset chain | нода `POST /api/v1/operator/reset-chain`, затем traffic `POST /reset` | Сброс блокстора и реестра ботов |
+| Traffic | traffic `GET /status`, `POST /start|stop|tick|intensity|release|reset` | Экономика, Intensity, таблица агентов |
+| Роли | нода `GET /api/v1/accounts`, `GET /api/v1/validators` | Аккаунты по ролям и текущий ValidatorSet |
+| Кошельки | localStorage + traffic `GET /wallets`; нода `/api/v1/operator/*` (в т.ч. `mint`) и `/ws` | Сиды, боты, перевод, роль, declare, LZN, ордера, mint |
 
-Ссылки на адреса и высоты в таблице агентов открывают explorer в новой вкладке.
+Ссылки на адреса и высоты открывают explorer в новой вкладке.
 
 ## Run
 
@@ -32,16 +33,14 @@ npm run dev
 
 Open [http://127.0.0.1:5176](http://127.0.0.1:5176).
 
-Пока процесс traffic не запущен, панель показывает «Процесс трафика не запущен», кнопки и слайдер
-Intensity неактивны; Time scale и Reset chain работают через ноду независимо.
-
 Env overrides:
 
 - `VITE_API_URL` — нода (default `http://127.0.0.1:8001`)
 - `VITE_TRAFFIC_URL` — traffic control API (default `http://127.0.0.1:8002`)
-- `VITE_EXPLORER_URL` — explorer для внешних ссылок (default `http://127.0.0.1:5174`)
-- `VITE_WS_URL` — WebSocket ноды для live-блоков в разделе Кошельки (default `ws://127.0.0.1:8001/ws`)
+- `VITE_EXPLORER_URL` — explorer (default `http://127.0.0.1:5174`)
+- `VITE_WALLET_URL` — wallet UI (default `http://127.0.0.1:5175`)
+- `VITE_WS_URL` — WebSocket ноды (default `ws://127.0.0.1:8001/ws`)
 
-Сид-фразы локальных кошельков хранятся в `localStorage` (`volnix.traffic.wallets`) открытым текстом — только для стенда. Боты из traffic `GET /wallets` в браузер не копируются.
+Сид-фразы локальных кошельков хранятся в `localStorage` (`volnix.traffic.wallets`) открытым текстом — только для стенда.
 
 Контракт traffic API: [`../traffic/README.md`](../traffic/README.md); нода: [`../docs/API.md`](../docs/API.md).

@@ -1,6 +1,8 @@
-"""WRT base reward (§5.1) and fee split (§5.4) — both by b_i (5.2-sim)."""
+"""WRT base reward (§5.1) and fee split (§5.4) — both by b_i."""
 
 from __future__ import annotations
+
+from types import SimpleNamespace
 
 from volnix.app.state import LZN_HALVING_ERAS, AppState
 from volnix.types.events import Event, ev
@@ -39,19 +41,32 @@ def _split_by_b(total: int, earners: list) -> list[tuple[object, int]]:
     return [(acc, shares[acc.address]) for acc, _ in earners]
 
 
-def distribute_rewards(state: AppState, fee_pool: int) -> list[Event]:
-    """Subsidy and fees by b_i among passed set. If B=0 / set not updated: no subsidy, burn F."""
-    events: list[Event] = []
-    reward = block_reward(state.height, state.params.base_block_reward, state.params.halving_interval)
-
-    earners = []
+def _earners_for_height(state: AppState) -> list:
+    """Applied-set b_i when set_updated; else last_earners (§5.1 / §5.4)."""
+    earners: list = []
     if state.set_updated:
         for addr in state.passed_validators:
             acc = state.accounts.get(addr)
             rec = state.declares.get(addr)
             if acc and rec and rec.b_i > 0 and rec.passed:
                 earners.append((acc, rec))
+        return earners
 
+    for addr, b_i in state.last_earners.items():
+        if b_i <= 0:
+            continue
+        acc = state.accounts.get(addr)
+        if acc is None:
+            continue
+        earners.append((acc, SimpleNamespace(b_i=int(b_i))))
+    return earners
+
+
+def distribute_rewards(state: AppState, fee_pool: int) -> list[Event]:
+    """Subsidy and fees by b_i every finalized height; never burn WRT."""
+    events: list[Event] = []
+    reward = block_reward(state.height, state.params.base_block_reward, state.params.halving_interval)
+    earners = _earners_for_height(state)
     b_sum = sum(rec.b_i for _, rec in earners)
 
     if reward > 0 and b_sum > 0:
@@ -63,21 +78,15 @@ def distribute_rewards(state: AppState, fee_pool: int) -> list[Event]:
             events.append(
                 ev("consensus.reward_distributed", validator=acc.address, amount=share, kind="base")
             )
-    # else: no subsidy when B=0 / set not updated
 
-    if fee_pool > 0:
-        if b_sum > 0:
-            for acc, share in _split_by_b(fee_pool, earners):
-                if share <= 0:
-                    continue
-                acc.wrt += share
-                events.append(
-                    ev("consensus.fee_distributed", validator=acc.address, amount=share, kind="fee")
-                )
-            # fees already deducted from payers; still in wrt_supply (redistributed)
-        else:
-            # B=0: burn fees — reduce supply (already deducted from payers)
-            state.wrt_supply -= fee_pool
-            events.append(ev("consensus.fee_burned", amount=fee_pool, reason="B_zero"))
+    if fee_pool > 0 and b_sum > 0:
+        for acc, share in _split_by_b(fee_pool, earners):
+            if share <= 0:
+                continue
+            acc.wrt += share
+            events.append(
+                ev("consensus.fee_distributed", validator=acc.address, amount=share, kind="fee")
+            )
+        # fees already deducted from payers; still in wrt_supply (redistributed)
 
     return events

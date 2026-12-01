@@ -109,3 +109,32 @@ export async function settleTx(hash: string): Promise<{ code: number; log: strin
     return null
   }
 }
+
+const ERROR_LABELS: Array<{ match: string | RegExp; label: string }> = [
+  { match: 'order not found or not open', label: 'already closed' },
+  { match: 'not order owner', label: 'not owner' },
+  { match: 'insufficient WRT for buy', label: 'insufficient WRT' },
+  { match: 'insufficient WRT for fee', label: 'insufficient fee' },
+  { match: 'insufficient free LZN', label: 'insufficient LZN' },
+  { match: 'insufficient ANT', label: 'insufficient ANT' },
+  { match: 'incorrect sequence', label: 'bad sequence' },
+  { match: 'out of gas', label: 'out of gas' },
+  { match: 'tx timed out', label: 'timed out' },
+  { match: 'unknown market', label: 'bad market' },
+  { match: 'owner not found', label: 'unknown owner' },
+  { match: /^only /, label: 'role denied' },
+]
+
+/** Short badge-friendly label for deliver_tx failure logs. */
+export function humanizeTxError(log: string | undefined | null): string {
+  const raw = (log ?? '').trim()
+  if (!raw) return 'failed'
+  for (const row of ERROR_LABELS) {
+    if (typeof row.match === 'string') {
+      if (raw === row.match || raw.includes(row.match)) return row.label
+    } else if (row.match.test(raw)) {
+      return row.label
+    }
+  }
+  return raw.length > 28 ? `${raw.slice(0, 28)}…` : raw
+}

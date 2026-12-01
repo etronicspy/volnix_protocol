@@ -14,10 +14,10 @@ sys.path.insert(0, str(ROOT))
 
 from volnix_traffic.agent import (
     MIN_ORDER,
-    REVIEW_INTERVAL_BLOCKS,
     SCALE,
     EnrichmentAgent,
 )
+from volnix_traffic.persona import balanced_persona
 from volnix_traffic.profit import (
     ROLE_SUPPLIER,
     ROLE_VALIDATOR,
@@ -26,9 +26,11 @@ from volnix_traffic.profit import (
     ProfitStrategy,
 )
 from volnix_traffic.registry import KIND_ENRICHMENT, BotWallet
+from volnix_traffic.valuation import ant_floor_supplier
 
 ALPHA = Fraction(1, 50)
 LAM = Fraction(1, 3)
+BALANCED = balanced_persona()
 
 
 def _snap(**kwargs) -> MarketSnapshot:
@@ -56,7 +58,8 @@ def _supplier() -> EnrichmentAgent:
             role=ROLE_SUPPLIER,
             kind=KIND_ENRICHMENT,
             verified=True,
-        )
+        ),
+        persona=BALANCED,
     )
 
 
@@ -68,7 +71,8 @@ def _validator() -> EnrichmentAgent:
             role=ROLE_VALIDATOR,
             kind=KIND_ENRICHMENT,
             verified=True,
-        )
+        ),
+        persona=BALANCED,
     )
 
 
@@ -95,81 +99,51 @@ async def test_supplier_sells_free_lzn():
     assert kwargs["price"] >= 1
 
 
-@pytest.mark.asyncio
-async def test_supplier_markdowns_unsold_ask():
-    """After REVIEW_INTERVAL without a fill, ask steps down (inventory pressure)."""
-    from volnix_traffic.profit import private_ant_value
-
-    ag = _supplier()
-    ag.strategy.ask_shade = 1.0
-    view = AccountView(address="volnix1sup", role=ROLE_SUPPLIER, wrt=SCALE, ant=100_000)
-    snap0 = _snap(ant_price=0, lzn_price=0, last_ant_price=0, height=10)
-    seed = private_ant_value(snap0)
+async def _ant_ask(ag: EnrichmentAgent, view: AccountView, snap: MarketSnapshot, book=None):
     client = AsyncMock()
-    with patch("volnix_traffic.agent.actions.place_order", new_callable=AsyncMock) as place:
-        place.return_value = True
-        await ag._maybe_market(client, view, snap0, {})
-    assert place.await_args.kwargs["price"] == seed
-
-    # Own open ask still sitting; advance past review window with no fill.
-    book = {
-        "asks": [
-            {
-                "order_id": "o1",
-                "owner": "volnix1sup",
-                "price": seed,
-                "remaining": 10_000,
-            }
-        ],
-        "bids": [],
-    }
-    snap1 = _snap(
-        ant_price=0,
-        lzn_price=0,
-        last_ant_price=0,
-        height=10 + REVIEW_INTERVAL_BLOCKS,
-    )
     with (
         patch("volnix_traffic.agent.actions.cancel_order", new_callable=AsyncMock) as cancel,
-        patch("volnix_traffic.agent.actions.place_order", new_callable=AsyncMock) as place2,
+        patch("volnix_traffic.agent.actions.place_order", new_callable=AsyncMock) as place,
     ):
         cancel.return_value = True
-        place2.return_value = True
-        await ag._maybe_market(client, view, snap1, {}, ant_orderbook=book)
-    assert place2.await_args.kwargs["price"] == max(1, int(seed * 0.96))
-    assert place2.await_args.kwargs["price"] < seed
+        place.return_value = True
+        await ag._maybe_market(client, view, snap, {}, ant_orderbook=book)
+    sells = [
+        c
+        for c in place.await_args_list
+        if c.kwargs.get("market") == "ANT/WRT" and c.kwargs.get("side") == "SELL"
+    ]
+    return sells
 
 
 @pytest.mark.asyncio
-async def test_supplier_keeps_ask_inside_review_window():
-    """Within REVIEW_INTERVAL, unsold ask is not requoted."""
-    from volnix_traffic.profit import private_ant_value
-
+async def test_supplier_ask_decays_toward_epoch_wipe():
+    """Unsold ANT burns at the boundary: the ask and the offered share move toward a sale."""
     ag = _supplier()
-    ag.strategy.ask_shade = 1.0
     view = AccountView(address="volnix1sup", role=ROLE_SUPPLIER, wrt=SCALE, ant=100_000)
-    snap0 = _snap(ant_price=0, lzn_price=0, last_ant_price=0, height=10)
-    seed = private_ant_value(snap0)
-    client = AsyncMock()
-    with patch("volnix_traffic.agent.actions.place_order", new_callable=AsyncMock) as place:
-        place.return_value = True
-        await ag._maybe_market(client, view, snap0, {})
+    early = await _ant_ask(ag, view, _snap(ant_price=0, lzn_price=0, last_ant_price=40 * SCALE, height=10))
+    late = await _ant_ask(
+        ag, view, _snap(ant_price=0, lzn_price=0, last_ant_price=40 * SCALE, height=10_070)
+    )
+    assert early and late
+    assert late[0].kwargs["price"] < early[0].kwargs["price"]
+    assert late[0].kwargs["amount"] > early[0].kwargs["amount"]
+
+
+@pytest.mark.asyncio
+async def test_supplier_keeps_ask_when_target_unchanged():
+    """Own ask already at target → no cancel/requote churn."""
+    ag = _supplier()
+    view = AccountView(address="volnix1sup", role=ROLE_SUPPLIER, wrt=SCALE, ant=100_000)
+    snap = _snap(ant_price=0, lzn_price=0, last_ant_price=40 * SCALE, height=10)
+    first = await _ant_ask(ag, view, snap)
+    px = first[0].kwargs["price"]
     book = {
-        "asks": [
-            {"order_id": "o1", "owner": "volnix1sup", "price": seed, "remaining": 10_000}
-        ],
+        "asks": [{"order_id": "o1", "owner": "volnix1sup", "price": px, "remaining": 10_000}],
         "bids": [],
     }
-    with patch("volnix_traffic.agent.actions.place_order", new_callable=AsyncMock) as place2:
-        place2.return_value = True
-        await ag._maybe_market(
-            client,
-            view,
-            _snap(ant_price=0, lzn_price=0, height=10 + REVIEW_INTERVAL_BLOCKS - 1),
-            {},
-            ant_orderbook=book,
-        )
-    place2.assert_not_awaited()
+    again = await _ant_ask(ag, view, snap, book)
+    assert again == []
 
 
 @pytest.mark.asyncio
@@ -247,63 +221,81 @@ def test_best_first_role_uses_horizon_forecast():
 
 
 @pytest.mark.asyncio
-async def test_supplier_empty_book_asks_private_opponent_value():
-    """No book mid / last trade → ANT ask from private reservation × ask_shade."""
+async def test_supplier_empty_book_asks_floor_from_private_reference():
+    """No book mid / last trade → floor anchored on private reference × ask_shade."""
     from volnix_traffic.profit import private_ant_value
 
     ag = _supplier()
     ag.strategy.ask_shade = 1.0
     view = AccountView(address="volnix1sup", role=ROLE_SUPPLIER, wrt=SCALE, ant=100_000)
     snap = _snap(ant_price=0, lzn_price=0, last_ant_price=0)
-    expected = private_ant_value(snap)
-    client = AsyncMock()
-    with patch("volnix_traffic.agent.actions.place_order", new_callable=AsyncMock) as place:
-        place.return_value = True
-        ok = await ag._maybe_market(client, view, snap, {})
-    assert ok is True
-    ant_sells = [
-        c
-        for c in place.await_args_list
-        if c.kwargs.get("market") == "ANT/WRT" and c.kwargs.get("side") == "SELL"
-    ]
-    assert ant_sells
-    assert ant_sells[0].kwargs["price"] == expected
+    expected = ant_floor_supplier(private_ant_value(snap), snap, 100_000, BALANCED)
+    sells = await _ant_ask(ag, view, snap)
+    assert sells
+    assert sells[0].kwargs["price"] == expected
 
 
 @pytest.mark.asyncio
-async def test_supplier_joins_best_bid():
+async def test_supplier_does_not_chase_rival_dust_ask():
+    """A rival's ask at 1 drags the mid; our ask stays on our own anchor (no spiral)."""
+    from volnix_traffic.profit import private_ant_value
+
     ag = _supplier()
     view = AccountView(address="volnix1sup", role=ROLE_SUPPLIER, wrt=SCALE, ant=100_000)
-    book = {"bids": [{"price": 77, "remaining": 50_000, "owner": "other"}], "asks": []}
-    client = AsyncMock()
-    with patch("volnix_traffic.agent.actions.place_order", new_callable=AsyncMock) as place:
-        place.return_value = True
-        await ag._maybe_market(
-            client, view, _snap(ant_price=0, lzn_price=0), {}, ant_orderbook=book
-        )
-    ant_sells = [
-        c
-        for c in place.await_args_list
-        if c.kwargs.get("market") == "ANT/WRT" and c.kwargs.get("side") == "SELL"
-    ]
-    assert ant_sells
-    assert ant_sells[0].kwargs["price"] == 77
+    snap = _snap(ant_price=1, lzn_price=0, last_ant_price=0)
+    book = {"asks": [{"order_id": "r1", "owner": "rival", "price": 1, "remaining": 500_000}], "bids": []}
+    sells = await _ant_ask(ag, view, snap, book)
+    assert sells
+    assert sells[0].kwargs["price"] == ant_floor_supplier(private_ant_value(snap), snap, 100_000, BALANCED)
+    assert sells[0].kwargs["price"] > 1
 
 
 @pytest.mark.asyncio
-async def test_supplier_ask_uses_last_trade_when_no_bid():
+async def test_unsold_lzn_ask_decays_over_time():
     ag = _supplier()
-    ag.strategy.ask_shade = 1.0
+    view = AccountView(address="volnix1sup", role=ROLE_SUPPLIER, wrt=SCALE, ant=0, lzn=10 * SCALE)
+    client = AsyncMock()
+
+    async def lzn_ask(height: int, book=None) -> int:
+        with (
+            patch("volnix_traffic.agent.actions.cancel_order", new_callable=AsyncMock) as cancel,
+            patch("volnix_traffic.agent.actions.place_order", new_callable=AsyncMock) as place,
+        ):
+            cancel.return_value = True
+            place.return_value = True
+            await ag._maybe_market(
+                client, view, _snap(height=height, lzn_price=150 * SCALE), {}, lzn_orderbook=book
+            )
+        calls = [c for c in place.await_args_list if c.kwargs.get("market") == "LZN/WRT"]
+        return calls[0].kwargs["price"] if calls else 0
+
+    first = await lzn_ask(10)
+    assert first > 0
+    own = {"asks": [{"order_id": "l1", "owner": "volnix1sup", "price": first, "remaining": SCALE}], "bids": []}
+    later = await lzn_ask(10 + 10 * ag.horizon, own)
+    assert 0 < later < first
+
+
+@pytest.mark.asyncio
+async def test_supplier_sells_into_bid_above_floor():
+    ag = _supplier()
+    view = AccountView(address="volnix1sup", role=ROLE_SUPPLIER, wrt=SCALE, ant=100_000)
+    snap = _snap(ant_price=0, lzn_price=0, last_ant_price=10 * SCALE)
+    bid = 12 * SCALE
+    book = {"bids": [{"price": bid, "remaining": 50_000, "owner": "other"}], "asks": []}
+    sells = await _ant_ask(ag, view, snap, book)
+    assert sells
+    assert sells[0].kwargs["price"] == bid
+
+
+@pytest.mark.asyncio
+async def test_supplier_does_not_dump_into_lowball_bid_early():
+    """Early in the epoch a bid far under the floor is not hit; ask rests at the floor."""
+    ag = _supplier()
     view = AccountView(address="volnix1sup", role=ROLE_SUPPLIER, wrt=SCALE, ant=100_000)
     snap = _snap(ant_price=0, lzn_price=0, last_ant_price=33 * SCALE)
-    client = AsyncMock()
-    with patch("volnix_traffic.agent.actions.place_order", new_callable=AsyncMock) as place:
-        place.return_value = True
-        await ag._maybe_market(client, view, snap, {})
-    ant_sells = [
-        c
-        for c in place.await_args_list
-        if c.kwargs.get("market") == "ANT/WRT" and c.kwargs.get("side") == "SELL"
-    ]
-    assert ant_sells
-    assert ant_sells[0].kwargs["price"] == 33 * SCALE
+    book = {"bids": [{"price": 77, "remaining": 50_000, "owner": "other"}], "asks": []}
+    sells = await _ant_ask(ag, view, snap, book)
+    assert sells
+    assert sells[0].kwargs["price"] == ant_floor_supplier(33 * SCALE, snap, 100_000, BALANCED)
+    assert sells[0].kwargs["price"] > 77

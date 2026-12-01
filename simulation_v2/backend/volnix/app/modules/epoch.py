@@ -67,7 +67,7 @@ def process_boundary(state: AppState) -> list[Event]:
 
     wiped = 0
     for acc in state.accounts.values():
-        # §5.5 (5.6-sim): validator ANT bought and not burned via declare survives.
+        # §5.5: validator ANT bought and not burned via declare survives.
         if acc.role == Role.VALIDATOR:
             continue
         wiped += acc.ant

@@ -30,7 +30,3 @@ export function generatePhrase(count = 12): string {
   }
   return out.join(' ')
 }
-
-export function phrasesMatch(a: string, b: string): boolean {
-  return normalizePhrase(a) === normalizePhrase(b) && normalizePhrase(a).length > 0
-}

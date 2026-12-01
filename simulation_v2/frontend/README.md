@@ -1,9 +1,9 @@
 # Volnix Explorer — simulation v2 frontend
 
-Read-only blockchain explorer UI for the v2 simulator node (`simulation_v2/backend`).
+Read-only blockchain explorer for the v2 simulator node (`simulation_v2/backend`).
 
 Talks to explorer REST `/api/v1` and WebSocket `/ws` (default backend `http://127.0.0.1:8001`).
-Stand controls (traffic bots, time scale, reset chain) live in a separate app:
+Stand dashboard (traffic, roles/accounts, wallets, time scale, reset) lives in
 [`../traffic-ui`](../traffic-ui/README.md) (port 5176); the header links to it.
 
 ## Run
@@ -37,12 +37,12 @@ Env overrides:
 | Route | Purpose |
 |-------|---------|
 | `/` | Chain overview, supplies, recent blocks/txs |
-| `/blocks`, `/blocks/:height` | Full block tape (PoVB summary) + consensus world (commit, PoVB corridor, set diff, txs, events) |
+| `/blocks`, `/blocks/:height` | Block tape + consensus (commit, PoVB, set diff, txs, events) |
 | `/txs/:hash` | Transaction detail |
-| `/wallets` | All simulation wallets: role, status, balances |
-| `/accounts/:address` | Balances, orders, history |
-| `/validators` | Current ValidatorSet |
+| `/accounts/:address` | Account deep-link (balances, orders, history) |
 | `/market` | ANT/WRT and LZN/WRT books + trades |
 | `/epochs` | Epoch boundary records |
+
+Accounts-by-role and live ValidatorSet live in traffic-ui (**Роли**), not here.
 
 API contract: [`../docs/API.md`](../docs/API.md).

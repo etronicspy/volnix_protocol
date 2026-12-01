@@ -126,15 +126,23 @@ class JsonlStore:
             yield i
 
     def iter_records(self) -> Iterator[dict[str, Any]]:
+        yield from self.iter_records_from(0)
+
+    def iter_records_from(self, start: int) -> Iterator[dict[str, Any]]:
+        """Sequential read from record ``start`` (byte seek via the offset index)."""
+        if start < 0 or start >= self._count:
+            return
         self.flush()
         if not self.path.exists():
             return
-        with self.path.open("r", encoding="utf-8") as fh:
+        offset = self._read_offset(start)
+        with self.path.open("rb") as fh:
+            fh.seek(offset)
             for line in fh:
-                line = line.strip()
-                if not line:
+                text = line.decode("utf-8").strip()
+                if not text:
                     continue
-                yield json.loads(line)
+                yield json.loads(text)
 
     def clear(self) -> None:
         if self._fh is not None and not self._fh.closed:

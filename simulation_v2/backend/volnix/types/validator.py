@@ -15,11 +15,6 @@ def voting_power(s_i: int, l_i: int) -> int:
     return max(1, (s_i * POWER_SCALE) // l_i)
 
 
-def weight_to_power(w_i: float) -> int:
-    """Legacy helper; prefer voting_power(s_i, l_i)."""
-    return max(1, int(w_i * POWER_SCALE))
-
-
 @dataclass
 class Validator:
     address: str

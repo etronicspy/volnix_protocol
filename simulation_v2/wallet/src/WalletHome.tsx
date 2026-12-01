@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { WS_URL } from './config'
-import { ApiError, formatMicro, tokensToMicro } from './lib/api'
+import { ApiError, formatChainTime, formatMicro, tokensToMicro } from './lib/api'
 import { generatePhrase, normalizePhrase } from './lib/phrase'
 import { cancelIds, fetchMempool, pendingPlaces, settleTx } from './lib/pending'
 import type { PendingTx } from './lib/pending'
@@ -27,6 +27,7 @@ export function WalletHome({ session, onLogout }: WalletHomeProps) {
   const [detail, setDetail] = useState<AccountDetail | null>(null)
   const [params, setParams] = useState<ChainParams | null>(null)
   const [height, setHeight] = useState(0)
+  const [chainTime, setChainTime] = useState('')
   const [live, setLive] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [reject, setReject] = useState<string | null>(null)
@@ -93,9 +94,10 @@ export function WalletHome({ session, onLogout }: WalletHomeProps) {
       }
       ws.onmessage = (ev) => {
         try {
-          const msg = JSON.parse(String(ev.data)) as { type?: string; height?: number }
+          const msg = JSON.parse(String(ev.data)) as { type?: string; height?: number; time?: string }
           if (msg.type === 'new_block' || msg.type === 'init') {
             if (typeof msg.height === 'number') setHeight(msg.height)
+            if (typeof msg.time === 'string' && msg.time) setChainTime(msg.time)
             if (msg.type === 'new_block') void load()
           }
         } catch {
@@ -146,7 +148,8 @@ export function WalletHome({ session, onLogout }: WalletHomeProps) {
           <div className="addr">{session.address}</div>
           <p className="muted" style={{ marginTop: '0.35rem' }}>
             {live ? 'live' : 'offline'}
-            {height ? ` · h${height}` : ''} · {detail ? role : 'ещё нет в цепочке'}
+            {height ? ` · h${height}` : ''}
+            {chainTime ? ` · ${formatChainTime(chainTime)}` : ''} · {detail ? role : 'ещё нет в цепочке'}
           </p>
         </div>
         <button type="button" className="btn secondary" onClick={logout}>

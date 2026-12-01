@@ -62,6 +62,15 @@ export function formatMicro(micro: number | string | undefined | null, digits = 
   })
 }
 
+/** Format chain header time (sim UTC). */
+export function formatChainTime(iso: string | undefined | null): string {
+  if (!iso) return '—'
+  const cleaned = iso.replace('T', ' ').replace(/\.\d+/, '')
+  if (cleaned.endsWith('Z')) return `${cleaned.slice(0, -1)} UTC`
+  if (cleaned.endsWith('+00:00')) return `${cleaned.slice(0, -6)} UTC`
+  return `${cleaned} UTC`
+}
+
 export function shortHash(hash: string | null | undefined, head = 8, tail = 4): string {
   if (!hash) return '—'
   if (hash.length <= head + tail + 1) return hash

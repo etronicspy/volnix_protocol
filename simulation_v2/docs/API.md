@@ -11,6 +11,10 @@ Two surfaces share the same node:
 Amounts in responses are **micro-units** unless a `*_display` field is present
 (divide by `1_000_000`).
 
+**WRT supply (canon 5.8-sim):** increases only by block subsidy on each finalized
+height; **WRT is never burned**. Tx fees (`F`) are redistributed by `b_i` (applied
+set or `last_earners`).
+
 **Order / last-trade `price`:** integer **micro-WRT per 1 whole ANT or LZN**
 (fixed-point WRT with 6 decimals). Example: `250_000` = 0.25 WRT per token.
 Clearing cost: `(qty × price) // 1_000_000` where `qty` is micro-base.
@@ -24,18 +28,19 @@ Clearing cost: `(qty × price) // 1_000_000` where `qty` is micro-base.
 | GET | `/chain/summary` | Height, supplies, `L_total`, epoch/halving countdown, λ/α/K, `last_ant_wrt_price` / `last_lzn_wrt_price` (null until first trade), pace (`attempt_window_sec`, `time_scale`, `wall_sleep_sec` / compat `produce_interval_sec`, debt) + `auto_produce` |
 | GET | `/blocks?tail=100` | Block tape (+ PoVB summary: `set_updated`, `n_declares`, `n_passed`, `sum_b`, `fill`, `l_decl`, `b_min`/`b_max`) |
 | GET | `/blocks/{height}` | Block + `block_results` + `consensus` (signing/next set, commit for H, PoVB, voted/total power) |
-| GET | `/txs` | Recent transactions |
+| GET | `/txs` | Recent transactions (`hash`, `height`, `index`, `sender`, `code`, `summary`; `log` when `code ≠ 0`) |
 | GET | `/txs/{hash}` | Decoded tx + result events |
 | GET | `/accounts` | All wallets: role, set membership, balances (`?role=` optional) |
 | GET | `/accounts/{address}` | Role, balances, activated LZN, last activity, open orders |
-| GET | `/accounts/{address}/txs` | Account history |
+| GET | `/accounts/{address}/txs` | Account history (same list shape as `/txs`; optional `limit`) |
 | GET | `/validators` | Current set: `L_i`, `w_i`, power, proposer |
 | GET | `/validators/{address}` | One validator + account |
 | GET | `/povb/{height}` | Declares, `f_i`, λ corridor, Fill, exclusions, top-K |
 | GET | `/epochs` | Epoch records |
 | GET | `/epochs/{n}` | Wipe / emit for one epoch |
 | GET | `/market/orderbook?market=ANT/WRT` | Bids / asks (`ANT/WRT` or `LZN/WRT`) |
-| GET | `/market/trades` | Recent `anteil.trade_executed` |
+| GET | `/market/trades?tail=50&market=` | Recent `anteil.trade_executed` (`market` optional: `ANT/WRT` or `LZN/WRT`) |
+| GET | `/market/candles?market=ANT/WRT&interval=300` | OHLC from `anteil.trade_executed` and block `header.time` (chain time, not wall clock). `interval` is `60`, `300`, `900`, or `3600` seconds. Price is micro-WRT per whole token; `volume` is micro-base. Buckets with no trades are omitted |
 | GET | `/params` | Live DAO/genesis parameters |
 | GET | `/supply` | WRT / LZN / ANT aggregates |
 | GET | `/search?q=` | Height, tx hash, block hash, or address |
@@ -51,10 +56,10 @@ Clearing cost: `(qty × price) // 1_000_000` where `qty` is micro-base.
 | POST | `/operator/declare` | Sign + mempool `MsgDeclareParticipation` |
 | POST | `/operator/order` | Sign + mempool `MsgPlaceOrder` |
 | POST | `/operator/tx?seed=` | Sign + mempool arbitrary message list (body = `[{type,…}]`) |
-| POST | `/operator/produce` | Produce `count` blocks now (skips a height if no `MsgDeclareParticipation` in mempool, canon 5.5-sim) |
-| POST | `/operator/reset-chain` | Wipe the blockstore and reload genesis. Stand `time_scale` is kept |
+| POST | `/operator/produce` | Produce `count` blocks now (skips a height if no `MsgDeclareParticipation` in mempool, canon 5.8-sim) |
+| POST | `/operator/reset-chain` | Wipe the blockstore and reload genesis (height-0 time re-anchored to wall UTC). Stand `time_scale` is kept |
 | GET/POST | `/operator/pace` | Adaptive attempt window (canon §6.2): GET status; POST `{ "reset": true }` force-resets to `BaseBlockTime` |
-| GET/POST | `/operator/time-scale` | Stand-only acceleration: `{ "time_scale": 1…3600 }` → `wall_sleep = T / scale` (default 60). Traffic follows `produce_interval_sec` (= wall sleep) |
+| GET/POST | `/operator/time-scale` | Stand-only acceleration: `{ "time_scale": 10\|100\|250\|500\|1000\|10000 }` → `wall_sleep = T / scale` (default 100). Traffic follows `produce_interval_sec` (= wall sleep). Chain/header time is independent: genesis anchors wall UTC, then +`base_block_time` per height |
 | GET/POST | `/operator/produce-interval` | Compat: GET returns wall sleep as `interval_sec`; POST resets canonical attempt window. Prefer `/time-scale` for speed |
 | GET/POST | `/operator/consensus` | Fault model: `absent` / `nil_vote` |
 
@@ -66,18 +71,19 @@ Separate economy / bot process. Default control URL: `http://127.0.0.1:8002`.
 Talks to the node operator + explorer APIs; env prefix `VOLNIX_SIM2_TRAFFIC_*`.
 See [`../traffic/README.md`](../traffic/README.md).
 
-Pace: traffic **follows** node `produce_interval_sec` (= `wall_sleep_sec = attempt_window / time_scale`)
-from `/chain/summary` — adaptive poll and per-height catch-up. The **Time scale** slider in
-`simulation_v2/traffic-ui` (port 5176) sets `/operator/time-scale`; that app is the only UI
-consumer of this control API (the explorer `simulation_v2/frontend` is read-only).
+Pace: traffic economy ticks on `POLL_INTERVAL_SEC` (latest chain snapshot, no
+per-height catch-up). A liveness loop (`LIVENESS_INTERVAL_SEC`) posts a declare
+when the mempool has none so heights can finalize independently of the economy
+tick. The **Time scale** slider in
+`simulation_v2/traffic-ui` (port 5176) sets `/operator/time-scale`; that app is the stand dashboard (traffic, roles/accounts, wallets); the explorer `simulation_v2/frontend` is read-only chain view.
 `intensity` is everyday **spend share** in `[0, 10]`
 (0 = none, 10 = every funded wallet; floor also uses `citizen_transfers_per_tick`).
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/status` | running, height, intensity, pools, floor, genesis, `params` (pool sizes, citizen transfers/tick, horizon, peer sample), `agents[]` (expected WRT, last `b_i`/`s_i`, `enter`, `adopted_from`), last tick (`spend_txs` / `citizen_txs` — everyday WRT spend from all wallets) |
+| GET | `/status` | running, height, intensity, pools, floor, genesis, `params`, `agents[]`, last tick (`spend_txs` / `citizen_txs`), last liveness (declare keepalive) |
 | POST | `/start` | optional `{ "intensity": 2.0 }` |
-| POST | `/stop` | pause height loop |
+| POST | `/stop` | pause economy + liveness loops |
 | POST | `/intensity` | `{ "intensity": 1.5 }` |
 | GET | `/wallets` | local bot registry (seeds / roles / kind); consumed by traffic-ui **Кошельки** |
 | POST | `/tick` | force one citizens→enrichment-agents tick |

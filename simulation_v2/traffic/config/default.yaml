@@ -3,11 +3,11 @@ control_host: "127.0.0.1"
 control_port: 8002
 autostart: true
 intensity: 2.0
-# Enrichment pool includes the genesis validator (1 of 50).
+# Enrichment pool includes the 3 genesis validators (3 of 50).
 target_enrichment_bots: 50
 target_citizens: 109
 min_suppliers: 1
-min_validators: 1
+min_validators: 3
 citizen_transfers_per_tick: 3
 horizon_blocks: 12
 peer_sample_min: 5
@@ -16,21 +16,16 @@ role_flip_margin_wrt: 5000000   # 5 WRT
 flip_confirm_ticks: 3
 max_new_per_tick: 3
 bootstrap_wrt: 5000000
-min_bot_wrt: 500000
 max_actions_per_tick: 40
 poll_interval_sec: 0.25
+liveness_interval_sec: 0.05
+liveness_stall_sec: 10.0
 enable_market: true
 enable_bots: true
 enable_declare: true
 enable_role_flip: true
 genesis_seed: "volnix-genesis-validator-v2"
-# Legacy (unused by enrichment supervisor; kept for BotEngine tests)
-target_wallets: 50
-citizen_fraction: 0.0
-weights:
-  transfer: 0.28
-  trade_ant: 0.22
-  trade_lzn: 0.10
-  activate_lzn: 0.10
-  cancel_order: 0.10
-  prep: 0.20
+genesis_seeds:
+  - "volnix-genesis-validator-v2"
+  - "volnix-genesis-validator-v2-b"
+  - "volnix-genesis-validator-v2-c"

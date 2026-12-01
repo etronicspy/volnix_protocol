@@ -23,7 +23,7 @@ export function OverviewPage() {
   return (
     <Page
       title="Chain overview"
-      lead="Live view of Volnix sim-2 — height, supply, PoVB parameters, recent blocks."
+      lead="Live chain view — height, supply, PoVB parameters, recent blocks."
       error={summary.error}
       loading={summary.loading && !s}
     >
@@ -58,7 +58,7 @@ export function OverviewPage() {
                 {s.app_hash.slice(0, 16)}…
               </Stat>
               <Stat label="Chain time" sm>
-                {s.time}
+                {formatTime(s.time)}
               </Stat>
             </div>
           </Panel>
@@ -84,12 +84,7 @@ export function OverviewPage() {
         </Panel>
 
         <Panel title="Recent transactions">
-          <TxTable
-            pending={mempool.txs}
-            txs={txs.data?.txs ?? []}
-            empty="No transactions yet"
-            rejects={mempool.rejects}
-          />
+          <TxTable pending={mempool.txs} txs={txs.data?.txs ?? []} empty="No transactions yet" />
         </Panel>
       </div>
     </Page>

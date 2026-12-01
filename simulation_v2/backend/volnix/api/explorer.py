@@ -19,6 +19,7 @@ from volnix.types.msgs import (
 )
 from volnix.types.tx import Tx
 
+from volnix.api.candles import CANDLE_INTERVALS
 from volnix.api.schemas import (
     BroadcastTxRequest,
     ConsensusFaultRequest,
@@ -37,6 +38,11 @@ router = APIRouter(prefix="/api/v1", tags=["explorer"])
 
 def _node(request: Request):
     return request.app.state.node
+
+
+def _require_market(market: str) -> None:
+    if market not in (ANT_WRT, LZN_WRT):
+        raise HTTPException(400, "market must be ANT/WRT or LZN/WRT")
 
 
 def _display(micro: int) -> str:
@@ -133,12 +139,14 @@ def chain_summary(request: Request) -> dict[str, Any]:
     if h and h % p.epoch_blocks == 0:
         next_epoch = p.epoch_blocks
     next_halving = p.halving_interval - (h % p.halving_interval) if p.halving_interval and h else p.halving_interval
-    ant_supply = sum(a.ant for a in st.accounts.values()) + sum(
-        o.escrow_base for o in st.orders.values() if o.status == "open" and o.market == ANT_WRT
+    accounts = list(st.accounts.values())
+    orders = list(st.orders.values())
+    ant_supply = sum(a.ant for a in accounts) + sum(
+        o.escrow_base for o in orders if o.status == "open" and o.market == ANT_WRT
     )
-    lzn_free = sum(a.lzn for a in st.accounts.values())
-    lzn_act = sum(a.lzn_activated for a in st.accounts.values())
-    lzn_escrow = sum(o.escrow_base for o in st.orders.values() if o.status == "open" and o.market == LZN_WRT)
+    lzn_free = sum(a.lzn for a in accounts)
+    lzn_act = sum(a.lzn_activated for a in accounts)
+    lzn_escrow = sum(o.escrow_base for o in orders if o.status == "open" and o.market == LZN_WRT)
     return {
         "chain_id": st.chain_id,
         "height": h,
@@ -222,6 +230,59 @@ def get_block(request: Request, height: int) -> dict[str, Any]:
         "consensus": _consensus_bundle(node, height, res),
     }
 
+_MSG_LABELS: dict[str, str] = {
+    "bank/MsgSend": "WRT transfer",
+    "ident/MsgMigrateRole": "role migrate",
+    "povb/MsgDeclareParticipation": "declare bᵢ/sᵢ",
+    "lizenz/MsgActivateLZN": "activate LZN",
+    "lizenz/MsgDeactivateLZN": "deactivate LZN",
+}
+
+
+def _describe_message(msg: dict[str, Any]) -> str:
+    mtype = str(msg.get("type") or "")
+    if mtype == "ident/MsgVerifyIdentity":
+        return f"role → {msg.get('desired_role', '')}"
+    if mtype == "anteil/MsgPlaceOrder":
+        return f"order {msg.get('market', '')} {msg.get('side', '')}"
+    if mtype == "anteil/MsgCancelOrder":
+        return f"cancel {msg.get('order_id', '')}"
+    return _MSG_LABELS.get(mtype, mtype or "transaction")
+
+
+def _tx_summary(raw: Any) -> str:
+    if not isinstance(raw, dict):
+        return "transaction"
+    body = raw.get("body") if isinstance(raw.get("body"), dict) else {}
+    messages = body.get("messages") if isinstance(body, dict) else None
+    if not isinstance(messages, list) or not messages:
+        return "transaction"
+    parts = [_describe_message(m) for m in messages if isinstance(m, dict)]
+    return ", ".join(parts) if parts else "transaction"
+
+
+def _tx_list_item(node, loc) -> dict[str, Any]:
+    """Compact list row: code/summary/log for explorer tables."""
+    block = node.blocks.get(loc.height)
+    raw = None
+    if block and 0 <= loc.index < len(block.data.get("txs") or []):
+        raw = block.data["txs"][loc.index]
+    res = node.results.get(loc.height)
+    tx_res = res.txs_results[loc.index] if res and loc.index < len(res.txs_results) else None
+    code = int(tx_res.code) if tx_res is not None else 0
+    item: dict[str, Any] = {
+        "hash": loc.tx_hash,
+        "height": loc.height,
+        "index": loc.index,
+        "sender": loc.sender,
+        "code": code,
+        "summary": _tx_summary(raw),
+    }
+    if code != 0 and tx_res is not None:
+        item["log"] = str(tx_res.log or "")
+    return item
+
+
 @router.get("/txs")
 def list_txs(request: Request, limit: int = 30) -> dict[str, Any]:
     node = _node(request)
@@ -230,7 +291,7 @@ def list_txs(request: Request, limit: int = 30) -> dict[str, Any]:
     for h in hashes:
         loc = node.tx_index.get(h)
         if loc:
-            items.append({"hash": h, "height": loc.height, "index": loc.index, "sender": loc.sender})
+            items.append(_tx_list_item(node, loc))
     return {"txs": items}
 
 
@@ -290,9 +351,12 @@ def list_accounts(
     """All simulation wallets: role/status and balances."""
     node = _node(request)
     st = node.app.state
+    # Snapshot keys: produce/deliver may mutate accounts while this handler runs.
     items = []
-    for addr in sorted(st.accounts):
-        acc = st.accounts[addr]
+    for addr in sorted(list(st.accounts.keys())):
+        acc = st.accounts.get(addr)
+        if acc is None:
+            continue
         if role and acc.role.value != role:
             continue
         items.append(_account_row(node, acc))
@@ -332,11 +396,12 @@ def get_account(request: Request, address: str) -> dict[str, Any]:
 
 
 @router.get("/accounts/{address}/txs")
-def account_txs(request: Request, address: str) -> dict[str, Any]:
-    locs = _node(request).tx_index.by_account(address)
+def account_txs(request: Request, address: str, limit: int = 50) -> dict[str, Any]:
+    node = _node(request)
+    locs = list(reversed(node.tx_index.by_account(address)))[: max(1, min(limit, 200))]
     return {
         "address": address,
-        "txs": [{"hash": l.tx_hash, "height": l.height, "index": l.index} for l in reversed(locs)],
+        "txs": [_tx_list_item(node, loc) for loc in locs],
     }
 
 
@@ -409,7 +474,9 @@ def orderbook(request: Request, market: str = ANT_WRT) -> dict[str, Any]:
 
 
 @router.get("/market/trades")
-def trades(request: Request, tail: int = 50) -> dict[str, Any]:
+def trades(request: Request, tail: int = 50, market: str = "") -> dict[str, Any]:
+    if market:
+        _require_market(market)
     node = _node(request)
     found: list[dict[str, Any]] = []
     latest = node.blocks.latest_height()
@@ -419,12 +486,24 @@ def trades(request: Request, tail: int = 50) -> dict[str, Any]:
             continue
         for r in res.txs_results:
             for e in r.events:
-                if e.type == "anteil.trade_executed":
-                    attrs = {a.key: a.value for a in e.attributes}
-                    found.append({"height": h, **attrs})
-                    if len(found) >= tail:
-                        return {"trades": found}
+                if e.type != "anteil.trade_executed":
+                    continue
+                attrs = {a.key: a.value for a in e.attributes}
+                if market and attrs.get("market") != market:
+                    continue
+                found.append({"height": h, **attrs})
+                if len(found) >= tail:
+                    return {"trades": found}
     return {"trades": found}
+
+
+@router.get("/market/candles")
+def market_candles(request: Request, market: str = ANT_WRT, interval: int = 300) -> dict[str, Any]:
+    _require_market(market)
+    if interval not in CANDLE_INTERVALS:
+        raise HTTPException(400, "interval must be 60, 300, 900, or 3600")
+    rows = request.app.state.fills.candles(_node(request), market, interval)
+    return {"market": market, "interval_sec": interval, "candles": rows}
 
 
 @router.get("/params")
@@ -492,11 +571,10 @@ def op_mint(request: Request, body: OperatorMintRequest) -> dict[str, Any]:
             400,
             "genesis WRT insufficient (canon §6.3: no premint; earn via block subsidy, then send)",
         )
-    tx = node.compose_tx(
+    out = node.compose_and_broadcast(
         kp,
         [MsgSend(from_address=kp.address, to_address=body.address, denom="uwrt", amount=body.amount)],
     )
-    out = node.broadcast_tx(tx)
     return {"broadcast": out, "from": kp.address, "to": body.address, "amount": body.amount}
 
 
@@ -505,26 +583,25 @@ def op_signed_tx(request: Request, seed: str, messages: list[dict[str, Any]]) ->
     node = _node(request)
     kp = derive_keypair(seed)
     msgs = [msg_from_dict(m) for m in messages]
-    tx = node.compose_tx(kp, msgs)
-    return node.broadcast_tx(tx)
+    return node.compose_and_broadcast(kp, msgs)
 
 
 @router.post("/operator/declare")
 def op_declare(request: Request, body: OperatorDeclareRequest) -> dict[str, Any]:
     node = _node(request)
     kp = derive_keypair(body.seed)
-    tx = node.compose_tx(
+    return node.compose_and_broadcast(
         kp,
         [MsgDeclareParticipation(validator=kp.address, b_i=body.b_i, s_i=body.s_i)],
+        fee=max(0, int(body.fee)),
     )
-    return node.broadcast_tx(tx)
 
 
 @router.post("/operator/verify")
 def op_verify(request: Request, body: OperatorRoleRequest) -> dict[str, Any]:
     node = _node(request)
     kp = derive_keypair(body.seed)
-    tx = node.compose_tx(
+    return node.compose_and_broadcast(
         kp,
         [
             MsgVerifyIdentity(
@@ -535,14 +612,13 @@ def op_verify(request: Request, body: OperatorRoleRequest) -> dict[str, Any]:
             )
         ],
     )
-    return node.broadcast_tx(tx)
 
 
 @router.post("/operator/order")
 def op_order(request: Request, body: OperatorOrderRequest) -> dict[str, Any]:
     node = _node(request)
     kp = derive_keypair(body.seed)
-    tx = node.compose_tx(
+    return node.compose_and_broadcast(
         kp,
         [
             MsgPlaceOrder(
@@ -555,7 +631,6 @@ def op_order(request: Request, body: OperatorOrderRequest) -> dict[str, Any]:
             )
         ],
     )
-    return node.broadcast_tx(tx)
 
 
 @router.post("/operator/produce")

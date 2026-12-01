@@ -33,14 +33,6 @@ export interface ChainSummary {
   n_validators: number
   n_suppliers: number
   mempool: number
-  attempt_window_sec?: number
-  pace_debt_blocks?: number
-  missed_budget_sec?: number
-  base_block_time?: number
-  time_scale?: number
-  wall_sleep_sec?: number
-  produce_interval_sec?: number
-  auto_produce?: boolean
 }
 
 export interface BlockSummary {
@@ -145,6 +137,9 @@ export interface TxListItem {
   height: number
   index: number
   sender: string
+  code: number
+  summary?: string
+  log?: string
 }
 
 export interface TxDetail {
@@ -154,33 +149,6 @@ export interface TxDetail {
   sender: string
   tx: Record<string, unknown>
   result: TxResult | null
-}
-
-export interface AccountListItem {
-  address: string
-  role: string
-  genesis_no_zkp: boolean
-  in_validator_set: boolean
-  is_proposer: boolean
-  wrt: number
-  lzn: number
-  lzn_activated: number
-  ant: number
-  wrt_display: string
-  lzn_display: string
-  lzn_activated_display: string
-  ant_display: string
-  sequence: number
-  last_tx_height: number
-  created_height: number
-  lzn_freeze_until: number
-  open_orders: number
-}
-
-export interface AccountListResponse {
-  height: number
-  count: number
-  accounts: AccountListItem[]
 }
 
 export interface AccountView {
@@ -293,6 +261,21 @@ export interface TradeRow {
   amount?: string
   maker?: string
   taker?: string
+}
+
+export interface Candle {
+  time: number
+  open: number
+  high: number
+  low: number
+  close: number
+  volume: number
+}
+
+export interface CandleResponse {
+  market: string
+  interval_sec: number
+  candles: Candle[]
 }
 
 export interface SearchResult {

@@ -218,7 +218,10 @@ class AppState:
         self.last_povb: dict[str, Any] = {}
         self.passed_validators: list[str] = []
         self.set_updated: bool = False
+        # Last successful applied-set b_i weights for subsidy/fee split (§5.1 / §5.4).
+        self.last_earners: dict[str, int] = {}
         self.genesis_validator: str = ""
+        self.genesis_validators: list[str] = []
         # Last executed ANT/WRT trade price; None = unset (§5.6).
         self.last_ant_wrt_price: int | None = None
         # Last executed LZN/WRT trade price; None = unset (free-market signal).
@@ -277,7 +280,9 @@ class AppState:
         other.last_povb = copy.deepcopy(self.last_povb)
         other.passed_validators = list(self.passed_validators)
         other.set_updated = self.set_updated
+        other.last_earners = dict(self.last_earners)
         other.genesis_validator = self.genesis_validator
+        other.genesis_validators = list(self.genesis_validators)
         other.last_ant_wrt_price = self.last_ant_wrt_price
         other.last_lzn_wrt_price = self.last_lzn_wrt_price
         return other
@@ -303,6 +308,8 @@ class AppState:
             "next_proposal_id": self.next_proposal_id,
             "proposals": {str(k): self.proposals[k].to_dict() for k in sorted(self.proposals)},
             "genesis_validator": self.genesis_validator,
+            "genesis_validators": list(self.genesis_validators),
+            "last_earners": {k: int(self.last_earners[k]) for k in sorted(self.last_earners)},
             "last_ant_wrt_price": self.last_ant_wrt_price,
             "last_lzn_wrt_price": self.last_lzn_wrt_price,
         }
@@ -335,8 +342,19 @@ class AppState:
         st.next_proposal_id = int(snap.get("next_proposal_id", 1))
         st.proposals = {int(k): Proposal.from_dict(v) for k, v in snap.get("proposals", {}).items()}
         st.genesis_validator = snap.get("genesis_validator", "")
+        raw_gvs = snap.get("genesis_validators")
+        if isinstance(raw_gvs, list) and raw_gvs:
+            st.genesis_validators = [str(a) for a in raw_gvs]
+        elif st.genesis_validator:
+            st.genesis_validators = [st.genesis_validator]
+        else:
+            st.genesis_validators = []
         st.epochs = [EpochRecord.from_dict(e) for e in snap.get("epochs", [])]
         st.last_povb = dict(snap.get("last_povb", {}))
+        raw_earners = snap.get("last_earners") or {}
+        st.last_earners = {
+            str(addr): int(b_i) for addr, b_i in raw_earners.items() if int(b_i) > 0
+        }
         price = snap.get("last_ant_wrt_price")
         st.last_ant_wrt_price = int(price) if price is not None else None
         lzn_price = snap.get("last_lzn_wrt_price")

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 from volnix.store.jsonl import JsonlStore
 from volnix.store.lru import LRUCache
@@ -42,6 +44,12 @@ class ResultStore:
 
     def flush(self) -> None:
         self._log.flush()
+
+    def record_count(self) -> int:
+        return self._log.record_count()
+
+    def iter_raw_from(self, start: int) -> Iterator[dict[str, Any]]:
+        yield from self._log.iter_records_from(start)
 
     def get(self, height: int) -> BlockResults | None:
         if height < 0 or (self._latest_height >= 0 and height > self._latest_height):

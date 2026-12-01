@@ -1,4 +1,4 @@
-"""Genesis validator is adopted as enrichment agent #1."""
+"""Genesis validators are adopted as enrichment agents."""
 
 from __future__ import annotations
 
@@ -24,9 +24,11 @@ async def test_adopt_genesis_registers_and_counts_in_50():
     settings = TrafficSettings(autostart=False, target_enrichment_bots=50)
     reg = BotRegistry()
     sup = EnrichmentSupervisor(settings, reg)
+    seeds = settings.resolved_genesis_seeds()
+    assert len(seeds) == 3
 
     async def fake_create(_client, bot):
-        bot.address = "volnix1genesis"
+        bot.address = f"volnix1{bot.seed[-1]}"
         bot.pub_hex = "aa"
         return bot
 
@@ -42,12 +44,15 @@ async def test_adopt_genesis_registers_and_counts_in_50():
     assert bot.genesis is True
     assert bot.kind == KIND_ENRICHMENT
     assert bot.role == "validator"
-    assert len(reg.enrichment()) == 1
-    assert settings.genesis_seed in sup.agents
+    assert len(reg.enrichment()) == 3
+    for seed in seeds:
+        assert seed in sup.agents
+        assert reg.get_by_seed(seed) is not None
+        assert reg.get_by_seed(seed).genesis is True
 
     again = await sup.adopt_genesis(AsyncMock())
     assert again is bot
-    assert len(reg.enrichment()) == 1
+    assert len(reg.enrichment()) == 3
 
 
 @pytest.mark.asyncio

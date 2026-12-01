@@ -1,12 +1,13 @@
 import { useState } from 'react'
-import { EXPLORER_URL } from './config'
+import { EXPLORER_URL, WALLET_URL } from './config'
 import { BlockSpeedControl } from './components/BlockSpeedControl'
 import { ResetChainButton } from './components/ResetChainButton'
+import { RolesPanel } from './components/RolesPanel'
 import { TrafficPanel } from './components/TrafficPanel'
 import { WalletsSection } from './components/wallets/WalletsSection'
 import styles from './App.module.css'
 
-type PageTab = 'traffic' | 'wallets'
+type PageTab = 'traffic' | 'roles' | 'wallets'
 
 export default function App() {
   const [error, setError] = useState<string | null>(null)
@@ -33,6 +34,15 @@ export default function App() {
               <button
                 type="button"
                 role="tab"
+                aria-selected={tab === 'roles'}
+                className={tab === 'roles' ? 'btn' : 'btn secondary'}
+                onClick={() => setTab('roles')}
+              >
+                Роли
+              </button>
+              <button
+                type="button"
+                role="tab"
                 aria-selected={tab === 'wallets'}
                 className={tab === 'wallets' ? 'btn' : 'btn secondary'}
                 onClick={() => setTab('wallets')}
@@ -43,8 +53,11 @@ export default function App() {
             <div className={styles.brandControls}>
               <BlockSpeedControl />
               <ResetChainButton onError={setError} />
+              <a className={styles.explorerLink} href={WALLET_URL} target="_blank" rel="noreferrer">
+                Wallet ↗
+              </a>
               <a className={styles.explorerLink} href={EXPLORER_URL} target="_blank" rel="noreferrer">
-                Открыть Explorer ↗
+                Explorer ↗
               </a>
             </div>
           </div>
@@ -57,17 +70,24 @@ export default function App() {
             <>
               <h1 className="page-title">Traffic</h1>
               <p className="page-lead">
-                Боты шлют обычные транзакции в мемпул. Блоки подтверждает узел — симуляция не правит
-                цепь снаружи.
+                Боты шлют транзакции в мемпул. Блоки подтверждает узел.
               </p>
               <TrafficPanel />
+            </>
+          ) : tab === 'roles' ? (
+            <>
+              <h1 className="page-title">Роли</h1>
+              <p className="page-lead">
+                Аккаунты сети и текущий ValidatorSet. Детали адреса — в Explorer.
+              </p>
+              <RolesPanel />
             </>
           ) : (
             <>
               <h1 className="page-title">Кошельки</h1>
               <p className="page-lead">
-                Локальные сид-фразы хранятся в этом браузере. Боты трафика видны из реестра процесса
-                и не копируются сюда. Операции идут через ноду <code>/api/v1/operator/*</code>.
+                Локальные сиды в этом браузере; боты — из реестра traffic. Операции через ноду{' '}
+                <code>/api/v1/operator/*</code>.
               </p>
               <WalletsSection />
             </>

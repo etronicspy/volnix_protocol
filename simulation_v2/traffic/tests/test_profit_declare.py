@@ -11,8 +11,8 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from volnix_traffic.declare import entry_burn, suggest_declare_bs, suggest_lambda_declare
-from volnix_traffic.market import floor_price, miner_reservation_price
+from volnix_traffic.compete import entry_burn
+from volnix_traffic.declare import suggest_declare_bs
 from volnix_traffic.profit import (
     ROLE_CITIZEN,
     ROLE_SUPPLIER,
@@ -25,16 +25,6 @@ from volnix_traffic.profit import (
 )
 
 
-def test_floor_price_and_reservation():
-    assert floor_price(1.9) == 1
-    assert floor_price(0.1) == 1
-    p = miner_reservation_price(
-        l_i=SCALE, l_active=SCALE, block_reward=50 * SCALE, lambda_f=1 / 3
-    )
-    # worst-case 1 ANT/LZN: 50 WRT / 1 LZN = 50; fairness 50% → 25 WRT/ANT = 25*SCALE
-    assert p == 25 * SCALE
-
-
 def test_suggest_declare_matches_node_shape():
     alpha = Fraction(1, 50)
     pair = suggest_declare_bs(SCALE, 2 * SCALE, alpha)
@@ -45,11 +35,6 @@ def test_suggest_declare_matches_node_shape():
     assert b_i > 0 and s_i > 0
     assert f_i + b_i + s_i <= SCALE
     assert f_i + b_i + s_i <= 2 * SCALE
-
-    lam = Fraction(1, 3)
-    pair2 = suggest_lambda_declare(SCALE, 2 * SCALE, lam, alpha)
-    assert pair2 is not None
-    assert pair2[1] > 0
 
 
 def test_profit_prefers_verified_when_capital():

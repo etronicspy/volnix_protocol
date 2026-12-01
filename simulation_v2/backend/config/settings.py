@@ -19,11 +19,11 @@ class Settings(BaseSettings):
     cors_origins: str = "*"
     auto_produce: bool = True
     # STAND-ONLY: enqueue genesis MsgDeclareParticipation each height (canon
-    # 5.5-sim requires a fresh declare every height — no last_applied replay).
+    # fresh declare required every height — no last_applied replay).
     # Default false so traffic (or explicit declares) owns (b_i, s_i).
     auto_declare: bool = False
-    # STAND-ONLY: wall_sleep = attempt_window / time_scale (default 60 → 1s per canon minute).
-    time_scale: float = 60.0
+    # STAND-ONLY: wall_sleep = attempt_window / time_scale (modes 10/100/250/500/1000/10000).
+    time_scale: float = 100.0
     chain_id: str = "volnix-sim-2"
 
 

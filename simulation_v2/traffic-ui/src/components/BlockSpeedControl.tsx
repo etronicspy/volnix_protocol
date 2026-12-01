@@ -1,34 +1,22 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { api } from '../lib/api'
 import type { PaceStatus } from '../types/api'
 import styles from './BlockSpeedControl.module.css'
 
-const SCALE_MIN = 1
-const SCALE_MAX = 3600
-const SLIDER_MAX = 1000
+const TIME_SCALE_MODES = [10, 100, 250, 500, 1000, 10000] as const
+type TimeScaleMode = (typeof TIME_SCALE_MODES)[number]
 
-function scaleToSlider(scale: number): number {
-  const clamped = Math.min(SCALE_MAX, Math.max(SCALE_MIN, scale))
-  const t = Math.log(clamped / SCALE_MIN) / Math.log(SCALE_MAX / SCALE_MIN)
-  return Math.round(t * SLIDER_MAX)
-}
-
-function sliderToScale(pos: number): number {
-  const t = Math.min(SLIDER_MAX, Math.max(0, pos)) / SLIDER_MAX
-  return Math.round(SCALE_MIN * Math.pow(SCALE_MAX / SCALE_MIN, t))
-}
-
-function scaleFromClientX(el: HTMLInputElement, clientX: number): number {
-  const rect = el.getBoundingClientRect()
-  if (rect.width <= 0) return SCALE_MIN
-  const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width))
-  return sliderToScale(ratio * SLIDER_MAX)
-}
-
-function formatScale(scale: number): string {
-  if (scale >= 100) return `${Math.round(scale)}×`
-  if (scale >= 10) return `${scale.toFixed(0)}×`
-  return `${scale.toFixed(1)}×`
+function nearestMode(scale: number): TimeScaleMode {
+  let best: TimeScaleMode = 100
+  let bestDist = Number.POSITIVE_INFINITY
+  for (const mode of TIME_SCALE_MODES) {
+    const dist = Math.abs(mode - scale)
+    if (dist < bestDist) {
+      best = mode
+      bestDist = dist
+    }
+  }
+  return best
 }
 
 function formatWindow(sec: number): string {
@@ -49,13 +37,9 @@ function formatWall(sec: number): string {
 
 export function BlockSpeedControl() {
   const [pace, setPace] = useState<PaceStatus | null>(null)
-  const [scale, setScale] = useState(60)
+  const [scale, setScale] = useState<TimeScaleMode>(100)
   const [error, setError] = useState<string | null>(null)
-  const debounceRef = useRef<number | null>(null)
-  const latestScale = useRef(scale)
-  const loadedRef = useRef(false)
-  const pointerDriven = useRef(false)
-  latestScale.current = scale
+  const [pending, setPending] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -64,11 +48,8 @@ export function BlockSpeedControl() {
         const res = await api.get<PaceStatus>('/api/v1/operator/pace')
         if (cancelled) return
         setPace(res)
-        if (!loadedRef.current) {
-          const next = Math.max(SCALE_MIN, Math.min(SCALE_MAX, Number(res.time_scale) || 60))
-          latestScale.current = next
-          setScale(next)
-          loadedRef.current = true
+        if (!pending) {
+          setScale(nearestMode(Number(res.time_scale) || 100))
         }
         setError(null)
       } catch {
@@ -80,104 +61,61 @@ export function BlockSpeedControl() {
     return () => {
       cancelled = true
       window.clearInterval(id)
-      if (debounceRef.current !== null) window.clearTimeout(debounceRef.current)
     }
-  }, [])
+  }, [pending])
 
-  function pushScale(next: number) {
-    latestScale.current = next
+  async function selectMode(next: TimeScaleMode) {
     setScale(next)
-    if (debounceRef.current !== null) window.clearTimeout(debounceRef.current)
-    debounceRef.current = window.setTimeout(() => {
-      void (async () => {
-        try {
-          const res = await api.post<PaceStatus>('/api/v1/operator/time-scale', {
-            time_scale: latestScale.current,
-          })
-          latestScale.current = Number(res.time_scale)
-          setScale(latestScale.current)
-          setPace(res)
-          setError(null)
-        } catch {
-          setError('set failed')
-        }
-      })()
-    }, 120)
-  }
-
-  function applyPointer(el: HTMLInputElement, clientX: number) {
-    pushScale(scaleFromClientX(el, clientX))
+    setPending(true)
+    try {
+      const res = await api.post<PaceStatus>('/api/v1/operator/time-scale', {
+        time_scale: next,
+      })
+      setScale(nearestMode(Number(res.time_scale) || next))
+      setPace(res)
+      setError(null)
+    } catch {
+      setError('set failed')
+    } finally {
+      setPending(false)
+    }
   }
 
   const windowLabel = pace ? formatWindow(pace.attempt_window_sec) : '—'
   const wallLabel = pace ? formatWall(pace.wall_sleep_sec ?? pace.produce_interval_sec) : '—'
   const debt = pace?.pace_debt_blocks ?? 0
   const title =
-    'Stand time_scale: wall_sleep = canon T / scale. Traffic follows wall sleep. Canon T stays 1–60 s.'
+    'Stand pace only: wall_sleep = canon T / scale. Chain time is header.time (sim). Modes ×10…×10000.'
 
   return (
     <div className={styles.wrap} title={title}>
       <span className={styles.label} id="time-scale-label">
-        Time scale
+        Pace
       </span>
-      <div className={styles.sliderCell}>
-        <input
-          id="time-scale"
-          className={styles.slider}
-          type="range"
-          min={0}
-          max={SLIDER_MAX}
-          step={1}
-          value={scaleToSlider(scale)}
-          aria-labelledby="time-scale-label"
-          aria-valuemin={SCALE_MIN}
-          aria-valuemax={SCALE_MAX}
-          aria-valuenow={scale}
-          aria-valuetext={formatScale(scale)}
-          onPointerDown={(e) => {
-            if (e.button !== 0) return
-            // Ancestor backdrop-filter maps a native range click to the minimum.
-            e.preventDefault()
-            pointerDriven.current = true
-            e.currentTarget.setPointerCapture(e.pointerId)
-            applyPointer(e.currentTarget, e.clientX)
-          }}
-          onPointerMove={(e) => {
-            if (!pointerDriven.current || !e.currentTarget.hasPointerCapture(e.pointerId)) return
-            applyPointer(e.currentTarget, e.clientX)
-          }}
-          onPointerUp={(e) => {
-            if (!pointerDriven.current) return
-            applyPointer(e.currentTarget, e.clientX)
-          }}
-          onLostPointerCapture={() => {
-            window.setTimeout(() => {
-              pointerDriven.current = false
-            }, 0)
-          }}
-          onChange={(e) => {
-            if (pointerDriven.current) return
-            pushScale(sliderToScale(Number(e.target.value)))
-          }}
-        />
+      <div className={styles.modes} role="group" aria-labelledby="time-scale-label">
+        {TIME_SCALE_MODES.map((mode) => (
+          <button
+            key={mode}
+            type="button"
+            className={scale === mode ? styles.modeActive : styles.mode}
+            aria-pressed={scale === mode}
+            disabled={pending || error === 'node offline'}
+            onClick={() => void selectMode(mode)}
+          >
+            ×{mode}
+          </button>
+        ))}
       </div>
       <span className={styles.value}>
         {error ? (
           <span className={styles.err}>{error}</span>
         ) : (
-          <>
-            {formatScale(scale)}
-            <span className={styles.wall}> · {wallLabel}</span>
-          </>
+          <span className={styles.wall}>sleep {wallLabel}</span>
         )}
       </span>
       <span className={styles.meta} aria-hidden>
         canon {windowLabel}
         {debt > 0 ? ` · debt ${debt}` : ''}
-        <span className={styles.ends}>
-          <span>1×</span>
-          <span>3600×</span>
-        </span>
       </span>
     </div>
   )

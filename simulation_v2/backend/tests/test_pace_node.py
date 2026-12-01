@@ -45,10 +45,55 @@ def test_invalid_only_declares_are_empty_attempt(tmp_path, genesis_kp):
     assert n.produce_block() is None
     assert n.app.state.height == h0
     assert n.app.state.wrt_supply == wrt0
+    # §5.4 step 1: incorrect declares are discarded — not recycled into the mempool.
+    assert not any(
+        any(m.type == "povb/MsgDeclareParticipation" for m in t.body.messages)
+        for t in n.mempool.pending()
+    )
 
     n.pace.on_empty_attempt()
     assert n.pace.attempt_window_sec == t0 // 2
     assert n.pace.missed_budget_sec == t0
+
+
+def test_empty_attempt_keeps_non_declare_txs(tmp_path, genesis_kp):
+    """Non-declare txs from another signer return to the mempool after an empty attempt."""
+    from volnix.app.state import Account
+    from volnix.crypto.keys import derive_keypair
+    from volnix.types.msgs import MsgSend
+    from volnix.types.role import Role
+
+    g = write_genesis(tmp_path / "genesis.default.json")
+    n = Node(data_dir=tmp_path / "data", genesis_path=g, auto_declare=False)
+    n.load_or_init()
+    other = derive_keypair("peer-fee-sender")
+    n.app.state.accounts[other.address] = Account(
+        address=other.address,
+        pub_hex=other.pub_hex,
+        role=Role.CITIZEN,
+        wrt=1_000_000,
+        sequence=0,
+    )
+    bad = build_tx(
+        n.app.state,
+        genesis_kp,
+        [MsgDeclareParticipation(validator=genesis_kp.address, b_i=900_000, s_i=900_000)],
+        fee=1,
+    )
+    send = build_tx(
+        n.app.state,
+        other,
+        [MsgSend(from_address=other.address, to_address=other.address, denom="uwrt", amount=1)],
+        fee=0,
+    )
+    assert n.broadcast_tx(bad)["code"] == 0
+    assert n.broadcast_tx(send)["code"] == 0
+    assert n.produce_block() is None
+    pending = n.mempool.pending()
+    assert not any(
+        any(m.type == "povb/MsgDeclareParticipation" for m in t.body.messages) for t in pending
+    )
+    assert any(t.signer() == other.address for t in pending)
 
 
 def test_valid_declare_finalizes_and_mints_subsidy(tmp_path, genesis_kp):

@@ -1,6 +1,8 @@
 import { HashLink } from '../HashLink'
+import { humanizeTxError } from '../../lib/pending'
 import type { PendingTx } from '../../lib/pending'
 import type { TxListItem } from '../../types/api'
+import { Badge } from './Badge'
 import { DataTable } from './DataTable'
 
 interface Props {
@@ -8,32 +10,36 @@ interface Props {
   txs: TxListItem[]
   extraCol?: 'sender' | 'index'
   empty: string
-  rejects?: string[]
 }
 
-export function TxTable({ pending, txs, extraCol = 'sender', empty, rejects }: Props) {
+export function TxTable({ pending, txs, extraCol = 'sender', empty }: Props) {
   const extraHead = extraCol === 'index' ? 'Index' : 'Sender'
   return (
-    <>
-      {rejects?.length ? <p className="error">{rejects.join(' · ')}</p> : null}
-      <DataTable head={['Hash', 'Height', extraHead]} empty={empty} count={pending.length + txs.length}>
-        {pending.map((t) => (
-          <tr key={t.hash}>
-            <td>
-              <HashLink hash={t.hash} />
-            </td>
-            <td>
-              <span className="badge warn">in mempool</span>
-              <div className="muted" style={{ marginTop: 4, fontSize: '0.75rem' }}>
-                {t.label}
-              </div>
-            </td>
-            <td>
-              {extraCol === 'index' ? '—' : <HashLink address={t.sender} />}
-            </td>
-          </tr>
-        ))}
-        {txs.map((t) => (
+    <DataTable
+      head={['Hash', 'Height', 'Summary', 'Status', extraHead]}
+      empty={empty}
+      count={pending.length + txs.length}
+    >
+      {pending.map((t) => (
+        <tr key={t.hash}>
+          <td>
+            <HashLink hash={t.hash} />
+          </td>
+          <td>
+            <Badge tone="warn">mempool</Badge>
+          </td>
+          <td className="muted" style={{ fontSize: '0.8rem' }}>
+            {t.label}
+          </td>
+          <td>
+            <Badge tone="warn">pending</Badge>
+          </td>
+          <td>{extraCol === 'index' ? '—' : <HashLink address={t.sender} />}</td>
+        </tr>
+      ))}
+      {txs.map((t) => {
+        const ok = t.code === 0
+        return (
           <tr key={t.hash}>
             <td>
               <HashLink hash={t.hash} />
@@ -41,10 +47,20 @@ export function TxTable({ pending, txs, extraCol = 'sender', empty, rejects }: P
             <td>
               <HashLink height={t.height} />
             </td>
+            <td className="muted" style={{ fontSize: '0.8rem' }}>
+              {t.summary || '—'}
+            </td>
+            <td title={!ok ? t.log || undefined : undefined}>
+              {ok ? (
+                <Badge tone="ok">ok</Badge>
+              ) : (
+                <Badge tone="bad">{humanizeTxError(t.log)}</Badge>
+              )}
+            </td>
             <td>{extraCol === 'index' ? t.index : <HashLink address={t.sender} />}</td>
           </tr>
-        ))}
-      </DataTable>
-    </>
+        )
+      })}
+    </DataTable>
   )
 }

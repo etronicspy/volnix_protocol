@@ -6,9 +6,9 @@ blocks therefore burn nothing unless the stand injects declares.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, List, Optional
 
-from volnix.app.genesis import load_genesis_doc
+from volnix.app.genesis import genesis_seeds_from_doc, load_genesis_doc
 from volnix.app.modules.povb import suggest_declare_bs
 from volnix.app.txutil import build_tx
 from volnix.crypto.keys import derive_keypair
@@ -20,12 +20,7 @@ if TYPE_CHECKING:
     from volnix.node.node import Node
 
 
-def build_genesis_declare_tx(node: "Node") -> Optional[Tx]:
-    """Build a §6.3(5)-style declare for the genesis validator, or None if skip."""
-    doc = load_genesis_doc(node.genesis_path)
-    seed = doc.get("app_state", {}).get("genesis_validator", {}).get(
-        "seed", "volnix-genesis-validator-v2"
-    )
+def _declare_tx_for_seed(node: "Node", seed: str) -> Optional[Tx]:
     kp = derive_keypair(seed)
     acc = node.app.state.accounts.get(kp.address)
     if acc is None or acc.role != Role.VALIDATOR:
@@ -50,3 +45,20 @@ def build_genesis_declare_tx(node: "Node") -> Optional[Tx]:
         [MsgDeclareParticipation(validator=kp.address, b_i=b_i, s_i=s_i)],
         sequence=acc.sequence + pending_from,
     )
+
+
+def build_genesis_declare_txs(node: "Node") -> List[Tx]:
+    """Build §6.3(5)-style declares for every genesis validator that can declare."""
+    doc = load_genesis_doc(node.genesis_path)
+    out: List[Tx] = []
+    for seed in genesis_seeds_from_doc(doc):
+        tx = _declare_tx_for_seed(node, seed)
+        if tx is not None:
+            out.append(tx)
+    return out
+
+
+def build_genesis_declare_tx(node: "Node") -> Optional[Tx]:
+    """Compat: first genesis declare only."""
+    txs = build_genesis_declare_txs(node)
+    return txs[0] if txs else None

@@ -10,11 +10,33 @@ export interface PaceStatus {
   auto_produce: boolean
 }
 
+export type PersonaArchetype = 'conservative' | 'balanced' | 'aggressive' | 'patient_trader'
+
+/** Innate bot temperament (traffic `persona.py`); shapes how it chases WRT. */
+export interface TrafficPersona {
+  archetype: PersonaArchetype
+  risk_aversion: number
+  horizon_blocks: number
+  patience: number
+  cash_reserve_frac: number
+  inertia: number
+  optimism: number
+}
+
 /** One enrichment agent row from traffic `GET /status`. */
 export interface TrafficAgentStatus {
   address: string
   role: string
   genesis?: boolean
+  persona?: TrafficPersona
+  /** Realized WRT balance (micro). */
+  wrt?: number
+  /** WRT + holdings at what they could actually be sold for now (micro). */
+  liquidation_wrt?: number
+  /** Validator break-even micro-WRT per whole ANT. */
+  ant_value?: number
+  /** Supplier current ANT ask floor, micro-WRT per whole ANT. */
+  ask_floor?: number
   expected_wrt: number
   growth_wrt: number
   b_i: number
@@ -37,6 +59,7 @@ export interface TrafficStatus {
   running: boolean
   release?: boolean
   height: number
+  chain_time?: string
   intensity: number
   wallets: number
   roles: Record<string, number>
@@ -59,12 +82,18 @@ export interface TrafficStatus {
     citizen_txs?: number
     spend_txs?: number
   }
+  last_liveness?: {
+    height?: number
+    declare?: number
+  }
   last_errors: string[]
   node_url: string
   produce_interval_sec?: number
   attempt_window_sec?: number
   pace_debt_blocks?: number
   effective_poll_sec?: number
+  tick_interval_sec?: number
+  liveness_interval_sec?: number
   flags: {
     market: boolean
     bots: boolean
@@ -160,4 +189,52 @@ export interface ChainParams {
 export interface TxMessage {
   type: string
   [key: string]: string | number
+}
+
+/** Node `GET /api/v1/accounts` list row. */
+export interface AccountListItem {
+  address: string
+  role: string
+  genesis_no_zkp: boolean
+  in_validator_set: boolean
+  is_proposer: boolean
+  wrt: number
+  lzn: number
+  lzn_activated: number
+  ant: number
+  wrt_display: string
+  lzn_display: string
+  lzn_activated_display: string
+  ant_display: string
+  sequence: number
+  last_tx_height: number
+  created_height: number
+  lzn_freeze_until: number
+  open_orders: number
+}
+
+export interface AccountListResponse {
+  height: number
+  count: number
+  accounts: AccountListItem[]
+}
+
+export interface ValidatorView {
+  address: string
+  pub_hex: string
+  l_i: number
+  s_i: number
+  w_i: number
+  power: number
+  proposer_priority: number
+  role: string
+  ant: number
+  is_proposer: boolean
+}
+
+/** Node `GET /api/v1/validators`. */
+export interface ValidatorSetResponse {
+  proposer: string
+  total_power: number
+  validators: ValidatorView[]
 }

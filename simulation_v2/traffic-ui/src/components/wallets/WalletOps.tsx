@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { WS_URL } from '../../config'
-import { ApiError, formatMicro } from '../../lib/api'
+import { ApiError, formatChainTime, formatMicro } from '../../lib/api'
 import { cancelIds, fetchMempool, pendingPlaces, settleTx } from '../../lib/pending'
 import type { PendingTx } from '../../lib/pending'
 import {
@@ -32,6 +32,7 @@ export function WalletOps({ seed, address }: WalletOpsProps) {
   const [detail, setDetail] = useState<AccountDetail | null>(null)
   const [params, setParams] = useState<ChainParams | null>(null)
   const [height, setHeight] = useState(0)
+  const [chainTime, setChainTime] = useState('')
   const [live, setLive] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [reject, setReject] = useState<string | null>(null)
@@ -98,9 +99,10 @@ export function WalletOps({ seed, address }: WalletOpsProps) {
       }
       ws.onmessage = (ev) => {
         try {
-          const msg = JSON.parse(String(ev.data)) as { type?: string; height?: number }
+          const msg = JSON.parse(String(ev.data)) as { type?: string; height?: number; time?: string }
           if (msg.type === 'new_block' || msg.type === 'init') {
             if (typeof msg.height === 'number') setHeight(msg.height)
+            if (typeof msg.time === 'string' && msg.time) setChainTime(msg.time)
             if (msg.type === 'new_block') void load()
           }
         } catch {
@@ -144,7 +146,8 @@ export function WalletOps({ seed, address }: WalletOpsProps) {
           <div className="addr">{address}</div>
           <p className="muted" style={{ marginTop: '0.35rem' }}>
             {live ? 'live' : 'offline'}
-            {height ? ` · h${height}` : ''} · {detail ? role : 'ещё нет в цепочке'}
+            {height ? ` · h${height}` : ''}
+            {chainTime ? ` · ${formatChainTime(chainTime)}` : ''} · {detail ? role : 'ещё нет в цепочке'}
           </p>
         </div>
       </div>

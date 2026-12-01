@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from fractions import Fraction
 from typing import Any, Dict, List, Optional
@@ -68,6 +67,11 @@ class EnrichmentSupervisor:
                     "address": ag.wallet.address,
                     "role": ag.wallet.role,
                     "genesis": ag.wallet.genesis,
+                    "persona": ag.persona.to_dict(),
+                    "wrt": ag.last_wrt,
+                    "liquidation_wrt": ag.last_liquidation,
+                    "ant_value": ag.last_ant_value,
+                    "ask_floor": ag.last_ask_floor,
                     "expected_wrt": ag.expected_wrt,
                     "growth_wrt": ag.growth_wrt,
                     "b_i": pick.b_i if pick else 0,
@@ -102,8 +106,7 @@ class EnrichmentSupervisor:
             if seed not in live:
                 del self.agents[seed]
 
-    async def adopt_genesis(self, client: NodeClient) -> Optional[BotWallet]:
-        seed = self.settings.genesis_seed
+    async def _adopt_one_genesis(self, client: NodeClient, seed: str) -> Optional[BotWallet]:
         existing = self.registry.get_by_seed(seed)
         if existing is not None:
             existing.kind = KIND_ENRICHMENT
@@ -123,13 +126,25 @@ class EnrichmentSupervisor:
         try:
             await actions.create_wallet(client, bot)
         except Exception as exc:
-            self._note(f"genesis adopt: {exc}")
+            self._note(f"genesis adopt ({seed}): {exc}")
             return None
         if not bot.address:
             return None
         self.registry.add(bot)
         self._ensure_agent(bot)
         return bot
+
+    async def adopt_all_genesis(self, client: NodeClient) -> List[BotWallet]:
+        out: List[BotWallet] = []
+        for seed in self.settings.resolved_genesis_seeds():
+            bot = await self._adopt_one_genesis(client, seed)
+            if bot is not None:
+                out.append(bot)
+        return out
+
+    async def adopt_genesis(self, client: NodeClient) -> Optional[BotWallet]:
+        bots = await self.adopt_all_genesis(client)
+        return bots[0] if bots else None
 
     async def grow_enrichment(
         self,
@@ -247,19 +262,17 @@ class EnrichmentSupervisor:
 
         agents = list(self.agents.values())
         results: List[AgentTickResult] = []
-        if agents:
-            gathered = await asyncio.gather(
-                *(run_one(ag) for ag in agents),
-                return_exceptions=True,
-            )
-            for item in gathered:
-                if isinstance(item, Exception):
-                    self._note(f"agent: {item}")
-                    results.append(AgentTickResult(error=str(item)))
-                else:
-                    results.append(item)
-                    if item.error:
-                        self._note(item.error)
+        # Sequential so CPU forecasts release the loop between agents; liveness can declare.
+        for ag in agents:
+            try:
+                item = await run_one(ag)
+            except Exception as exc:
+                self._note(f"agent: {exc}")
+                results.append(AgentTickResult(error=str(exc)))
+                continue
+            results.append(item)
+            if item.error:
+                self._note(item.error)
 
         flip: Optional[FlipRequest] = None
         for res in results:

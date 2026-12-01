@@ -288,7 +288,10 @@ async def test_supplier_replaces_asks_with_one():
     assert cancel.await_count == 2
     kwargs = place.await_args.kwargs
     assert kwargs["side"] == "SELL"
-    assert kwargs["amount"] == 40_000 + 15_000 + min(100_000, max(MIN_ORDER, int(100_000 * 0.10)))
+    from volnix_traffic.valuation import supplier_lot_fraction
+
+    lot = min(100_000, max(MIN_ORDER, int(100_000 * supplier_lot_fraction(_snap(ant_price=50 * SCALE)))))
+    assert kwargs["amount"] == 40_000 + 15_000 + lot
 
 
 def test_forecast_uses_free_plus_activated_capacity():

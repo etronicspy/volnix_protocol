@@ -33,6 +33,13 @@ def entry_burn(l_i: int, alpha: Fraction) -> int:
     return (alpha.numerator * l_i) // alpha.denominator
 
 
+def activation_burn(l_i: int, delta_l: int, alpha: Fraction) -> int:
+    """Extra f_i per declare once delta_l more LZN is activated."""
+    if delta_l <= 0:
+        return 0
+    return entry_burn(l_i + delta_l, alpha) - entry_burn(l_i, alpha)
+
+
 def corridor_bounds(l_decl: int, lam: Fraction) -> Tuple[int, int]:
     p, q = lam.numerator, lam.denominator
     if l_decl <= 0 or q <= 0:

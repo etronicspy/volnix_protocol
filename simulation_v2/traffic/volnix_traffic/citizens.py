@@ -61,10 +61,10 @@ class CitizenTraffic:
     def _eligible(
         self, accounts_by_addr: Dict[str, Dict[str, Any]]
     ) -> List[BotWallet]:
-        """Every registered wallet with spare WRT — citizens, bots, genesis."""
+        """Funded wallets except genesis (liveness owns the genesis sequence)."""
         out: List[BotWallet] = []
         for b in self.registry.all():
-            if not b.address:
+            if not b.address or b.genesis:
                 continue
             bal = int((accounts_by_addr.get(b.address) or {}).get("wrt") or 0)
             if bal > MIN_TRANSFER * 2:

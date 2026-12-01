@@ -73,3 +73,19 @@ def test_headroom_matches_cap():
         address="v2", role=Role.VALIDATOR, lzn=100 * SCALE, lzn_activated=0
     )
     assert activation_headroom(st, "v2") == 5 * SCALE
+
+
+def test_max_allowed_closed_form_on_huge_l_total():
+    """Regression: O(t0) scan hung traffic/node when L_total is billions of micro-LZN."""
+    from volnix.app.modules.lizenz import max_allowed_activated
+
+    st = AppState()
+    huge = 3_023_468_901
+    st.accounts["v1"] = Account(
+        address="v1", role=Role.VALIDATOR, lzn_activated=huge
+    )
+    st.accounts["v2"] = Account(
+        address="v2", role=Role.VALIDATOR, lzn=huge, lzn_activated=0
+    )
+    assert max_allowed_activated(st, "v2") == huge // 2
+    assert activation_headroom(st, "v2") == huge // 2

@@ -1,4 +1,4 @@
-"""Profit-driven role selection for traffic bots (canon 5.2-sim, micro-units)."""
+"""Profit-driven role selection for traffic bots (canon 5.7-sim, micro-units)."""
 
 from __future__ import annotations
 
@@ -245,10 +245,10 @@ def reservation_bootstrap(block_reward: int, lambda_f: float, l_total: int) -> i
 
     Worst-case declare burns up to 1 ANT per LZN of capacity (§5.4), so
     raw willingness = reward / L_total (WRT per ANT). Fairness splits that
-    surplus 50/50 with the counterparty. ``lambda_f`` is unused for pricing
-    (λ only caps Σ b_i, not total f+b+s) but kept for call-site compatibility.
+    surplus 50/50 with the counterparty. ``lambda_f`` is ignored (λ caps Σ b_i,
+    not total f+b+s).
     """
-    del lambda_f  # corridor λ is not the Fill worst case
+    del lambda_f
     if l_total <= 0:
         return 1
     raw_wrt_per_ant = max(1, int(block_reward / (WORST_ANT_PER_LZN * l_total)))

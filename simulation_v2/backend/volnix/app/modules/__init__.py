@@ -1,1 +1,1 @@
-"""Application modules implementing canon 5.5-sim."""
+"""Application modules implementing canon 5.8-sim."""

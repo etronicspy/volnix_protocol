@@ -172,9 +172,41 @@ async def cancel_order(client: NodeClient, bot: BotWallet, order_id: str) -> boo
     return ok_broadcast(out)
 
 
-async def declare(client: NodeClient, bot: BotWallet, b_i: int, s_i: int) -> bool:
+async def competitive_fee(client: NodeClient, *, bump: int = 1) -> int:
+    """Beat the highest pending WRT fee so ordinary txs win §5.2 packing among ready tips.
+
+    Not used for MsgDeclareParticipation: PoVB cost is ANT (`f_i` + `b_i` + `s_i`), not WRT.
+    """
+    floor = max(1, int(bump))
     try:
-        out = await client.declare(bot.seed, b_i, s_i)
+        data = await client.unconfirmed()
+    except Exception:
+        return floor
+    result = data.get("result") if isinstance(data.get("result"), dict) else data
+    txs = result.get("txs") if isinstance(result, dict) else None
+    if not isinstance(txs, list):
+        return floor
+    top = 0
+    for tx in txs:
+        if not isinstance(tx, dict):
+            continue
+        auth = tx.get("auth_info") if isinstance(tx.get("auth_info"), dict) else {}
+        fee = auth.get("fee") if isinstance(auth.get("fee"), dict) else {}
+        top = max(top, int(fee.get("amount") or 0))
+    return max(floor, top + 1)
+
+
+async def declare(
+    client: NodeClient,
+    bot: BotWallet,
+    b_i: int,
+    s_i: int,
+    *,
+    fee: int = 0,
+) -> bool:
+    """Post declare. WRT tx-fee defaults to 0 — entry cost is ANT f_i (§5.4), not gas market."""
+    try:
+        out = await client.declare(bot.seed, b_i, s_i, fee=max(0, int(fee)))
     except Exception as exc:
         log.debug("declare %s failed: %s", bot.address, exc)
         return False

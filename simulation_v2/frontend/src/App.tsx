@@ -5,8 +5,6 @@ import { BlocksPage } from './pages/BlocksPage'
 import { BlockDetailPage } from './pages/BlockDetailPage'
 import { TxDetailPage } from './pages/TxDetailPage'
 import { AccountPage } from './pages/AccountPage'
-import { WalletsPage } from './pages/WalletsPage'
-import { ValidatorsPage } from './pages/ValidatorsPage'
 import { MarketPage } from './pages/MarketPage'
 import { EpochsPage } from './pages/EpochsPage'
 
@@ -19,9 +17,7 @@ export default function App() {
           <Route path="blocks" element={<BlocksPage />} />
           <Route path="blocks/:height" element={<BlockDetailPage />} />
           <Route path="txs/:hash" element={<TxDetailPage />} />
-          <Route path="wallets" element={<WalletsPage />} />
           <Route path="accounts/:address" element={<AccountPage />} />
-          <Route path="validators" element={<ValidatorsPage />} />
           <Route path="market" element={<MarketPage />} />
           <Route path="epochs" element={<EpochsPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />

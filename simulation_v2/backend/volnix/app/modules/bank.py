@@ -61,11 +61,9 @@ def burn(state: AppState, address: str, denom: str, amount: int) -> None:
         if acc.ant < amount:
             raise BankError("insufficient ANT to burn")
         acc.ant -= amount
-    elif denom == "uwrt":
-        if acc.wrt < amount:
-            raise BankError("insufficient WRT")
-        acc.wrt -= amount
-        state.wrt_supply -= amount
+    elif denom in ("uwrt", "wrt"):
+        # Canon 5.8-sim: WRT burning is impossible.
+        raise BankError("WRT cannot be burned")
     else:
         raise BankError(f"cannot burn {denom}")
 

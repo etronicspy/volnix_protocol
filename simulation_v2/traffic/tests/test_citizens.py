@@ -36,9 +36,9 @@ async def test_spend_includes_enrichment_wallets():
     with patch("volnix_traffic.citizens.actions.send_wrt", new_callable=AsyncMock) as send:
         send.return_value = True
         n = await traffic.step(AsyncMock(), by_addr, intensity=10.0, rng=random.Random(0))
-    assert n == 4
+    assert n == 3
     srcs = {call.args[1].address for call in send.await_args_list}
-    assert srcs == {w.address for w in bots}
+    assert srcs == {w.address for w in bots if not w.genesis}
 
 
 @pytest.mark.asyncio

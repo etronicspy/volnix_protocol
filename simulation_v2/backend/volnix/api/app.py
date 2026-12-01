@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from config.settings import Settings
 from volnix.api import explorer, rpc, ws
+from volnix.api.candles import FillIndex
 from volnix.node.node import Node
 
 
@@ -45,6 +46,7 @@ def create_app(settings: Optional[Settings] = None, auto_produce: Optional[bool]
     )
     app.state.node = node
     app.state.settings = settings
+    app.state.fills = FillIndex()
     app.include_router(rpc.router)
     app.include_router(explorer.router)
     app.include_router(ws.router)

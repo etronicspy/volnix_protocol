@@ -1,4 +1,4 @@
-"""PoVB EndBlocker — canon §5.4 (5.5-sim) steps 1–7 (no last-scheme replay)."""
+"""PoVB EndBlocker — canon §5.4 steps 1–7 (no last-scheme replay)."""
 
 from __future__ import annotations
 
@@ -256,6 +256,11 @@ def process_endblocker(state: AppState, current_set: ValidatorSet) -> tuple[Vali
 
     state.passed_validators = [r.validator for r in remaining if r.passed]
     state.set_updated = set_updated
+    if set_updated:
+        # Persist b_i weights for subsidy/fee split when a later height fails step 6 (§5.1).
+        state.last_earners = {
+            r.validator: int(r.b_i) for r in remaining if r.passed and r.b_i > 0
+        }
 
     fill_final = fill_of(remaining) if remaining else sum(r.f_i for r in candidates)
     trace: dict[str, Any] = {

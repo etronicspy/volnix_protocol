@@ -95,7 +95,6 @@ export function AccountPage() {
               txs={txs.data?.txs ?? []}
               extraCol="index"
               empty="No transactions"
-              rejects={mempool.rejects}
             />
           </Panel>
         </>

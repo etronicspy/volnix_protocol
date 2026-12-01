@@ -76,10 +76,10 @@ class NodeClient:
             },
         )
 
-    async def declare(self, seed: str, b_i: int, s_i: int) -> dict[str, Any]:
+    async def declare(self, seed: str, b_i: int, s_i: int, *, fee: int = 0) -> dict[str, Any]:
         return await self.post_json(
             "/api/v1/operator/declare",
-            {"seed": seed, "b_i": int(b_i), "s_i": int(s_i)},
+            {"seed": seed, "b_i": int(b_i), "s_i": int(s_i), "fee": int(fee)},
         )
 
     async def place_order(

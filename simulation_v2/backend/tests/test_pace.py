@@ -1,8 +1,14 @@
-"""Unit tests for adaptive attempt window (canon §6.2 / 5.5-sim)."""
+"""Unit tests for adaptive declare attempt window (canon §6.2)."""
 
 import pytest
 
-from volnix.node.pace import AttemptPace, BASE_BLOCK_TIME, T_MIN
+from volnix.node.pace import (
+    BASE_BLOCK_TIME,
+    T_MIN,
+    TIME_SCALE_DEFAULT,
+    AttemptPace,
+    normalize_time_scale,
+)
 
 
 def test_empty_halves_down_to_one():
@@ -63,24 +69,26 @@ def test_snapshot_compat_produce_interval():
     p.on_empty_attempt()
     snap = p.snapshot()
     assert snap["attempt_window_sec"] == 30
-    assert snap["time_scale"] == 60.0
-    assert snap["wall_sleep_sec"] == 0.5
-    assert snap["produce_interval_sec"] == 0.5
+    assert snap["time_scale"] == float(TIME_SCALE_DEFAULT)
+    assert snap["wall_sleep_sec"] == pytest.approx(30 / TIME_SCALE_DEFAULT)
+    assert snap["produce_interval_sec"] == pytest.approx(30 / TIME_SCALE_DEFAULT)
     assert snap["base_block_time"] == 60
 
 
 def test_wall_sleep_with_time_scale():
     p = AttemptPace()
     assert p.attempt_window_sec == 60
-    assert p.time_scale == 60.0
-    assert p.wall_sleep_sec() == 1.0
-    p.set_time_scale(60)
+    assert p.time_scale == float(TIME_SCALE_DEFAULT)
+    assert p.wall_sleep_sec() == pytest.approx(60 / TIME_SCALE_DEFAULT)
+    p.set_time_scale(100)
     p.attempt_window_sec = 30
-    assert p.wall_sleep_sec() == 0.5
-    p.set_time_scale(1)
-    assert p.wall_sleep_sec() == 30.0
-    p.set_time_scale(3600)
+    assert p.wall_sleep_sec() == pytest.approx(0.3)
+    p.set_time_scale(10)
+    assert p.wall_sleep_sec() == pytest.approx(3.0)
+    p.set_time_scale(10000)
     p.attempt_window_sec = 60
-    assert p.wall_sleep_sec() == pytest.approx(60 / 3600)
-    p.set_time_scale(0.5)  # clamped to 1
-    assert p.time_scale == 1.0
+    assert p.wall_sleep_sec() == pytest.approx(60 / 10000)
+    p.set_time_scale(60)  # snap nearest → 100
+    assert p.time_scale == 100.0
+    assert normalize_time_scale(90) == 100
+    assert normalize_time_scale(200) == 250
