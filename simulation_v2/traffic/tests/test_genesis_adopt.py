@@ -25,7 +25,7 @@ async def test_adopt_genesis_registers_and_counts_in_50():
     reg = BotRegistry()
     sup = EnrichmentSupervisor(settings, reg)
     seeds = settings.resolved_genesis_seeds()
-    assert len(seeds) == 3
+    assert seeds == ["volnix-genesis-validator-v2"]
 
     async def fake_create(_client, bot):
         bot.address = f"volnix1{bot.seed[-1]}"
@@ -44,7 +44,7 @@ async def test_adopt_genesis_registers_and_counts_in_50():
     assert bot.genesis is True
     assert bot.kind == KIND_ENRICHMENT
     assert bot.role == "validator"
-    assert len(reg.enrichment()) == 3
+    assert len(reg.enrichment()) == 1
     for seed in seeds:
         assert seed in sup.agents
         assert reg.get_by_seed(seed) is not None
@@ -52,7 +52,7 @@ async def test_adopt_genesis_registers_and_counts_in_50():
 
     again = await sup.adopt_genesis(AsyncMock())
     assert again is bot
-    assert len(reg.enrichment()) == 3
+    assert len(reg.enrichment()) == 1
 
 
 @pytest.mark.asyncio

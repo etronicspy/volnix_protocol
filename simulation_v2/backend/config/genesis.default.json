@@ -40,19 +40,6 @@
       {
         "seed": "volnix-genesis-validator-v2",
         "lzn_activated": 1,
-        "ant": 108,
-        "wrt": 0
-      },
-      {
-        "seed": "volnix-genesis-validator-v2-b",
-        "lzn_activated": 1,
-        "ant": 108,
-        "wrt": 0
-      },
-      {
-        "seed": "volnix-genesis-validator-v2-c",
-        "lzn_activated": 1,
-        "ant": 108,
         "wrt": 0
       }
     ]

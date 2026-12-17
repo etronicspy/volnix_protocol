@@ -3,17 +3,19 @@ control_host: "127.0.0.1"
 control_port: 8002
 autostart: true
 intensity: 2.0
-# Enrichment pool includes the 3 genesis validators (3 of 50).
+# Enrichment pool includes the sole genesis validator (1 of 50).
 target_enrichment_bots: 50
 target_citizens: 109
 min_suppliers: 1
-min_validators: 3
+min_validators: 1
 citizen_transfers_per_tick: 3
 horizon_blocks: 12
 peer_sample_min: 5
 peer_sample_max: 10
 role_flip_margin_wrt: 5000000   # 5 WRT
 flip_confirm_ticks: 3
+flip_epoch_blocks_left: 2       # role change only near ANT epoch end
+survival_ant_premium: 0.30      # pay up to +30% over break-even when fuel is critical
 max_new_per_tick: 3
 bootstrap_wrt: 5000000
 max_actions_per_tick: 40
@@ -27,5 +29,3 @@ enable_role_flip: true
 genesis_seed: "volnix-genesis-validator-v2"
 genesis_seeds:
   - "volnix-genesis-validator-v2"
-  - "volnix-genesis-validator-v2-b"
-  - "volnix-genesis-validator-v2-c"

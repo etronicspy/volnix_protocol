@@ -42,6 +42,7 @@ from volnix_traffic.valuation import (
     AntValuation,
     ant_floor_supplier,
     ant_value_validator,
+    blocks_to_epoch,
     liquidation_wrt,
     lzn_value,
     score_wealth,
@@ -61,6 +62,8 @@ WRT_FEE_RESERVE = int(FEE_PER_TX * 4)
 REQUOTE_THRESHOLD = 0.03
 # Patient buyers rest their bid this far below break-even when asks are too high.
 PATIENT_BID_DISCOUNT = 0.20
+# When fuel is critically low, validators may overpay break-even by this fraction.
+DEFAULT_SURVIVAL_ANT_PREMIUM = 0.30
 SWITCH_FEES_WRT = int(FEE_PER_TX * 3)
 
 
@@ -180,6 +183,8 @@ class EnrichmentAgent:
         peer_sample_max: int = 10,
         role_flip_margin_wrt: int = 5_000_000,
         flip_confirm_ticks: int = 3,
+        flip_epoch_blocks_left: int = 2,
+        survival_ant_premium: float = DEFAULT_SURVIVAL_ANT_PREMIUM,
         rng: Optional[random.Random] = None,
         persona: Optional[Persona] = None,
     ) -> None:
@@ -190,6 +195,8 @@ class EnrichmentAgent:
         self.peer_sample_max = int(peer_sample_max)
         self.role_flip_margin_wrt = int(int(role_flip_margin_wrt) * self.persona.inertia)
         self.flip_confirm_ticks = max(1, int(round(int(flip_confirm_ticks) * self.persona.inertia)))
+        self.flip_epoch_blocks_left = max(1, int(flip_epoch_blocks_left))
+        self.survival_ant_premium = max(0.0, float(survival_ant_premium))
         self.rng = rng or random.Random()
         self.strategy = balanced_profile()
         if wallet.role in (ROLE_SUPPLIER, ROLE_VALIDATOR):
@@ -437,6 +444,7 @@ class EnrichmentAgent:
             enable_role_flip
             and not self.wallet.genesis
             and self.flip_streak >= self.flip_confirm_ticks
+            and blocks_to_epoch(snap) <= self.flip_epoch_blocks_left
             and self._floor_ok(alt_role, n_suppliers, n_validators, min_suppliers, min_validators)
         ):
             out.flip = FlipRequest(agent=self, new_role=alt_role)
@@ -758,20 +766,34 @@ class EnrichmentAgent:
             ant_price=ant_price,
         )
 
-    def fuel_bid(self, valuation: AntValuation, snap: MarketSnapshot, best_ask: int) -> int:
-        """Cross an ask at or below break-even; otherwise rest a bid under it (patience)."""
+    def fuel_bid(
+        self,
+        valuation: AntValuation,
+        snap: MarketSnapshot,
+        best_ask: int,
+        *,
+        survival: bool = False,
+    ) -> int:
+        """Cross an ask at or below the max payable price; else rest a bid under it.
+
+        Normally max = break-even. When ``survival`` (fuel critically low), max rises
+        by ``survival_ant_premium`` so the bot can overpay up to ~30% rather than
+        strand the chain.
+        """
         if valuation.value < MIN_TRADE_PRICE:
             return 0
-        if MIN_TRADE_PRICE <= best_ask <= valuation.value:
+        ceiling = int(valuation.value * (1.0 + self.survival_ant_premium)) if survival else valuation.value
+        ceiling = max(ceiling, valuation.value)
+        if MIN_TRADE_PRICE <= best_ask <= ceiling:
             return best_ask
         resting = max(
             MIN_TRADE_PRICE,
-            int(valuation.value * (1.0 - PATIENT_BID_DISCOUNT * self.persona.patience)),
+            int(ceiling * (1.0 - PATIENT_BID_DISCOUNT * self.persona.patience)),
         )
         if best_ask <= 0:
-            # Empty book: open near the market reference, never above break-even.
+            # Empty book: open near the market reference, never above the ceiling.
             ref = max(MIN_TRADE_PRICE, int(quote_ant_ref(snap) * self.strategy.bid_shade))
-            return min(resting, ref)
+            return min(resting, ref) if not survival else min(max(resting, ref), ceiling)
         return resting
 
     async def _validator_market(
@@ -798,30 +820,33 @@ class EnrichmentAgent:
         room = _activation_headroom(activated, int(snap.l_total))
 
         # C1: activation widens the declare ceiling but raises f_i = ⌊α·L_i⌋, so only
-        # activate once per height and never when it would cost the ability to declare.
+        # activate once per height and never when fuel would not cover the new f_i.
         if (
             free >= MIN_ORDER
             and room >= MIN_ORDER
             and self._activation_height != int(snap.height)
         ):
             amt = min(free, room)
-            can_declare = activated > 0 and ant > entry_burn(activated, alpha)
-            strands = can_declare and ant <= entry_burn(activated + amt, alpha)
-            if not strands and await actions.activate_lzn(client, self.wallet, amt):
-                did = True
-                self._activation_height = int(snap.height)
-                self._pending_activation = amt
-                free -= amt
-                activated += amt
-                room = _activation_headroom(activated, int(snap.l_total) + amt)
+            # Already dry or would go dry after activate → skip (do not dig the hole deeper).
+            if ant > entry_burn(activated + amt, alpha):
+                if await actions.activate_lzn(client, self.wallet, amt):
+                    did = True
+                    self._activation_height = int(snap.height)
+                    self._pending_activation = amt
+                    free -= amt
+                    activated += amt
+                    room = _activation_headroom(activated, int(snap.l_total) + amt)
 
-        # A2: fuel for the persona's horizon, never above break-even WRT per ANT.
+        # A2: fuel for the persona's horizon; survival mode may overpay up to +30%.
         valuation = self._ant_valuation(activated, snap, rivals, alpha, lam, k)
         best_ask = _best_ask(ant_orderbook, exclude_owner=me)
         ant_buys = _side_orders(ant_orderbook, me, "BUY")
         ant_open = sum(int(o.get("remaining") or 0) for o in ant_buys)
         held = ant + ant_open
-        ant_price = self.fuel_bid(valuation, snap, best_ask)
+        f_i = entry_burn(activated, alpha)
+        critical = max(f_i + 1, valuation.burn_per_block if valuation.burn_per_block > 0 else f_i + 1)
+        survival = activated > 0 and held < critical
+        ant_price = self.fuel_bid(valuation, snap, best_ask, survival=survival)
         spendable = self.persona.spendable(wrt, WRT_FEE_RESERVE)
         lot = 0
         if activated > 0 and ant_price > 0 and valuation.burn_per_block > 0:

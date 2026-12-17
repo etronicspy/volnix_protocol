@@ -36,6 +36,9 @@ def init_state(doc: dict[str, Any]) -> tuple[AppState, ValidatorSet, Block]:
     app = doc.get("app_state", {})
     params = Params.from_dict(app.get("params", {}))
     entries = genesis_validator_entries(app)
+    if len(entries) != 1:
+        raise ValueError("canon §6.3 requires exactly one genesis validator")
+    params.validate()
 
     state = AppState()
     state.params = params

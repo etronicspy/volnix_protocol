@@ -233,6 +233,7 @@ def get_block(request: Request, height: int) -> dict[str, Any]:
 _MSG_LABELS: dict[str, str] = {
     "bank/MsgSend": "WRT transfer",
     "ident/MsgMigrateRole": "role migrate",
+    "ident/MsgResignRole": "role resign",
     "povb/MsgDeclareParticipation": "declare bᵢ/sᵢ",
     "lizenz/MsgActivateLZN": "activate LZN",
     "lizenz/MsgDeactivateLZN": "deactivate LZN",
@@ -579,11 +580,16 @@ def op_mint(request: Request, body: OperatorMintRequest) -> dict[str, Any]:
 
 
 @router.post("/operator/tx")
-def op_signed_tx(request: Request, seed: str, messages: list[dict[str, Any]]) -> dict[str, Any]:
+def op_signed_tx(
+    request: Request,
+    seed: str,
+    messages: list[dict[str, Any]],
+    fee: int = 0,
+) -> dict[str, Any]:
     node = _node(request)
     kp = derive_keypair(seed)
     msgs = [msg_from_dict(m) for m in messages]
-    return node.compose_and_broadcast(kp, msgs)
+    return node.compose_and_broadcast(kp, msgs, fee=max(0, int(fee)))
 
 
 @router.post("/operator/declare")
@@ -630,6 +636,7 @@ def op_order(request: Request, body: OperatorOrderRequest) -> dict[str, Any]:
                 price=body.price,
             )
         ],
+        fee=max(0, int(body.fee)),
     )
 
 

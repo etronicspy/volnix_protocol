@@ -27,13 +27,17 @@ class TrafficSettings(BaseSettings):
     target_enrichment_bots: int = 50
     target_citizens: int = 109
     min_suppliers: int = 1
-    min_validators: int = 3
+    min_validators: int = 1
     citizen_transfers_per_tick: int = 3
     horizon_blocks: int = 12
     peer_sample_min: int = 5
     peer_sample_max: int = 10
     role_flip_margin_wrt: int = 5_000_000
     flip_confirm_ticks: int = 3
+    # Role change only in the last N blocks of the ANT epoch (emission cycle).
+    flip_epoch_blocks_left: int = 2
+    # Validators may overpay break-even by this fraction when ANT fuel is critically low.
+    survival_ant_premium: float = 0.30
     max_new_per_tick: int = 3
     bootstrap_wrt: int = 5_000_000
     max_actions_per_tick: int = 40
@@ -50,8 +54,6 @@ class TrafficSettings(BaseSettings):
     genesis_seeds: list[str] = Field(
         default_factory=lambda: [
             "volnix-genesis-validator-v2",
-            "volnix-genesis-validator-v2-b",
-            "volnix-genesis-validator-v2-c",
         ]
     )
     config_path: Optional[Path] = None

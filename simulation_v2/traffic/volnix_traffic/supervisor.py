@@ -28,11 +28,12 @@ from volnix_traffic.profit import (
 from volnix_traffic.registry import (
     KIND_CITIZEN,
     KIND_ENRICHMENT,
-    KIND_RETIRED,
+    ROLE_CITIZEN,
     BotRegistry,
     BotWallet,
 )
 from volnix_traffic.settings import TrafficSettings
+from volnix_traffic.valuation import blocks_to_epoch
 
 log = logging.getLogger("volnix_traffic.supervisor")
 
@@ -92,6 +93,8 @@ class EnrichmentSupervisor:
                 peer_sample_max=self.settings.peer_sample_max,
                 role_flip_margin_wrt=self.settings.role_flip_margin_wrt,
                 flip_confirm_ticks=self.settings.flip_confirm_ticks,
+                flip_epoch_blocks_left=self.settings.flip_epoch_blocks_left,
+                survival_ant_premium=self.settings.survival_ant_premium,
             )
             self.agents[key].strategy = balanced_profile()
             if wallet.role in (ROLE_SUPPLIER, ROLE_VALIDATOR):
@@ -100,7 +103,8 @@ class EnrichmentSupervisor:
             self.agents[key].wallet = wallet
         return self.agents[key]
 
-    def prune_retired(self) -> None:
+    def prune_idle_agents(self) -> None:
+        """Drop agent state for wallets that left the enrichment pool (now citizens)."""
         live = {b.seed for b in self.registry.enrichment()}
         for seed in list(self.agents):
             if seed not in live:
@@ -222,7 +226,10 @@ class EnrichmentSupervisor:
         ant_orderbook: Optional[Dict[str, Any]] = None,
         lzn_orderbook: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, int]:
-        self.prune_retired()
+        reclaimed = self.registry.reclaim_idle()
+        if reclaimed:
+            self._note(f"reclaimed {reclaimed} idle bot(s) back into active pools")
+        self.prune_idle_agents()
         for bot in self.registry.enrichment():
             self._ensure_agent(bot)
 
@@ -300,8 +307,15 @@ class EnrichmentSupervisor:
         snap: MarketSnapshot,
         accounts_by_addr: Dict[str, Dict[str, Any]],
     ) -> bool:
+        """Change role via a new enrichment wallet; the old bot stays as a citizen.
+
+        Bots never retire. Flip only near the ANT epoch end, and only after sellable
+        ANT inventory is gone (otherwise keep selling on the old enrichment wallet).
+        """
         old = req.agent.wallet
         if old.genesis:
+            return False
+        if blocks_to_epoch(snap) > max(1, int(self.settings.flip_epoch_blocks_left)):
             return False
         live_sup = len(self.registry.suppliers())
         live_val = len(self.registry.validators())
@@ -311,7 +325,24 @@ class EnrichmentSupervisor:
             return False
 
         row = accounts_by_addr.get(old.address) or {}
-        # Cancel open orders if listed
+        ant = int(row.get("ant") or 0)
+        lzn = int(row.get("lzn") or 0)
+        # Keep trading while inventory remains — never abandon ANT on a silent wallet.
+        if old.role == ROLE_SUPPLIER and ant >= MIN_ORDER:
+            price_ant = quote_ant_ref(snap)
+            await actions.place_order(
+                client, old, market="ANT/WRT", side="SELL", amount=ant, price=price_ant
+            )
+            self._note(f"flip deferred: {old.address} still holds ANT")
+            return False
+        if lzn >= MIN_ORDER:
+            price_lzn = quote_lzn_ref(snap)
+            await actions.place_order(
+                client, old, market="LZN/WRT", side="SELL", amount=lzn, price=price_lzn
+            )
+            self._note(f"flip deferred: {old.address} still holds free LZN")
+            return False
+
         open_n = int(row.get("open_orders") or 0)
         if open_n > 0:
             try:
@@ -323,19 +354,6 @@ class EnrichmentSupervisor:
             except Exception as exc:
                 self._note(f"flip cancel: {exc}")
 
-        ant = int(row.get("ant") or 0)
-        lzn = int(row.get("lzn") or 0)
-        price_ant = quote_ant_ref(snap)
-        price_lzn = quote_lzn_ref(snap)
-        if old.role == ROLE_SUPPLIER and ant >= MIN_ORDER:
-            await actions.place_order(
-                client, old, market="ANT/WRT", side="SELL", amount=ant, price=price_ant
-            )
-        if lzn >= MIN_ORDER:
-            await actions.place_order(
-                client, old, market="LZN/WRT", side="SELL", amount=lzn, price=price_lzn
-            )
-
         seed = BotRegistry.new_seed(self._next_index)
         self._next_index += 1
         newbie = BotWallet(seed=seed, kind=KIND_ENRICHMENT, desired_role=req.new_role)
@@ -345,16 +363,26 @@ class EnrichmentSupervisor:
             self._note(f"flip create: {exc}")
             return False
         wrt = int(row.get("wrt") or 0)
-        send_amt = max(0, wrt - 10_000)
+        # Leave headroom for competitive fee on resign + send.
+        send_amt = max(0, wrt - 100_000)
         if send_amt > 0:
             await actions.send_wrt(client, old, newbie.address, send_amt)
+        # On-chain demotion frees ZKP / strips role (§5.3-style); then verify new wallet.
+        if not await actions.resign_role(client, old):
+            self._note(f"flip resign failed: {old.address}")
+            return False
         if not await actions.verify_identity(client, newbie, req.new_role):
             newbie.kind = KIND_CITIZEN
             self.registry.add(newbie)
             self._note(f"flip verify {req.new_role} rejected (slot/gate)")
             return False
 
-        old.kind = KIND_RETIRED
+        # Same person stays in the bot fleet: enrichment → citizen, not retired.
+        old.kind = KIND_CITIZEN
+        old.desired_role = ROLE_CITIZEN
+        old.role = ROLE_CITIZEN
+        old.verified = False
+        old.zkp_id = ""
         self.registry.add(newbie)
         self.agents.pop(old.seed, None)
         self._ensure_agent(newbie)

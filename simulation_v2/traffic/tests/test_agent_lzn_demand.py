@@ -126,7 +126,8 @@ async def test_multi_step_activate_then_ant_then_lzn():
         wrt=200 * SCALE,
         lzn=SCALE,
         lzn_activated=0,
-        ant=0,
+        # Enough to cover f_i after activating 1 LZN (⌊α·SCALE⌋ = 20_000).
+        ant=30_000,
     )
     client = AsyncMock()
     with (

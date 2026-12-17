@@ -24,6 +24,7 @@ class BaseApp:
         self._end_events: list[Event] = []
         self._tx_results: list[TxResult] = []
         self._fee_pool = 0
+        self._fee_payers: list[tuple[str, int]] = []
         self.consensus_params: dict[str, Any] = {}
         self.genesis_block = None
 
@@ -37,10 +38,12 @@ class BaseApp:
     def begin_block(self, height: int, evidence: list[Evidence] | None = None) -> list[Event]:
         self._reset_block_scratch()
         self.state.height = height
+        povb.release_all_declare_reserves(self.state)
         self.state.declares.clear()
         self.state.fee_pool = 0
         self.state.passed_validators = []
         self.state.set_updated = False
+        self.state.pending_valset_removals = []
         events: list[Event] = []
         moa_events, stripped = ident.check_moa(self.state)
         events.extend(moa_events)
@@ -81,12 +84,15 @@ class BaseApp:
                 raise ValueError("exceeds block gas limit")
             fee = tx.auth_info.fee.amount
             if fee > 0:
-                payer = self.state.accounts.get(tx.signer())
+                payer_addr = tx.signer()
+                payer = self.state.accounts.get(payer_addr)
                 if payer is None or payer.wrt < fee:
                     raise ValueError("insufficient WRT for fee")
                 payer.wrt -= fee
                 self._fee_pool += fee
+                self._fee_payers.append((payer_addr, fee))
             events = dispatch(self.state, tx)
+            self._apply_pending_valset_removals()
             self._consume_sequence(tx)
             result = TxResult(
                 code=0,
@@ -112,6 +118,12 @@ class BaseApp:
         self._tx_results.append(result)
         return result
 
+    def _apply_pending_valset_removals(self) -> None:
+        for addr in self.state.pending_valset_removals:
+            ident.remove_from_validator_set(self.validator_set, addr)
+            ident.remove_from_validator_set(self.next_validator_set, addr)
+        self.state.pending_valset_removals = []
+
     def _consume_sequence(self, tx: Tx) -> None:
         signer = self.state.accounts.get(tx.signer())
         if signer is None or not tx.auth_info.signer_infos:
@@ -127,8 +139,9 @@ class BaseApp:
     def end_block(self) -> tuple[ValidatorSet, list[Event], dict[str, Any]]:
         next_set, povb_events, trace = povb.process_endblocker(self.state, self.validator_set)
         events = list(povb_events)
-        events.extend(mint.distribute_rewards(self.state, self._fee_pool))
+        events.extend(mint.distribute_rewards(self.state, self._fee_pool, self._fee_payers))
         self._fee_pool = 0
+        self._fee_payers = []
         if epoch.is_boundary(self.state.height, self.state.params.epoch_blocks):
             events.extend(epoch.process_boundary(self.state))
         self.next_validator_set = next_set
@@ -156,6 +169,7 @@ class BaseApp:
         self._end_events = []
         self._tx_results = []
         self._fee_pool = 0
+        self._fee_payers = []
 
     def _verify_tx(self, tx: Tx, check_only: bool = False) -> None:
         if not tx.auth_info.signer_infos:

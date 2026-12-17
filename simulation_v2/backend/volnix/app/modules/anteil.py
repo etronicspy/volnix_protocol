@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from volnix.app.state import SCALE, AppState, Order
+from volnix.app.modules.bank import can_hold_ant
+from volnix.app.state import PROTOCOL_TREASURY, SCALE, AppState, Order
 from volnix.types.events import Event, ev
 from volnix.types.msgs import MsgCancelOrder, MsgPlaceOrder
 from volnix.types.role import Role
@@ -14,17 +15,35 @@ class AnteilError(ValueError):
 
 
 def quote_cost(qty: int, price: int) -> int:
-    """micro-WRT for ``qty`` micro-base at ``price`` (micro-WRT per whole token)."""
+    """Seller proceeds: ``(qty × price) // SCALE`` (§4.1)."""
     if qty <= 0 or price <= 0:
         return 0
     return (int(qty) * int(price)) // SCALE
 
 
+def quote_cost_ceil(qty: int, price: int) -> int:
+    """Buyer payment ceiling — floor cost plus protocol dust skim (§4.1)."""
+    if qty <= 0 or price <= 0:
+        return 0
+    raw = int(qty) * int(price)
+    return (raw + SCALE - 1) // SCALE
+
+
+def quote_dust(qty: int, price: int) -> int:
+    """Remainder of integer division credited to protocol treasury (§4.1)."""
+    return max(0, quote_cost_ceil(qty, price) - quote_cost(qty, price))
+
+
 def max_qty_for_quote(escrow_quote: int, price: int) -> int:
-    """Max micro-base affordable with locked micro-WRT at ``price``."""
+    """Max micro-base affordable with locked micro-WRT at ``price`` (ceil-cost)."""
     if escrow_quote <= 0 or price <= 0:
         return 0
-    return (int(escrow_quote) * SCALE) // int(price)
+    # Binary-search free; ceil cost means (qty*price + SCALE - 1)//SCALE <= escrow
+    # Equivalent max under floor affordability, then shrink while ceil exceeds escrow.
+    qty = (int(escrow_quote) * SCALE) // int(price)
+    while qty > 0 and quote_cost_ceil(qty, price) > escrow_quote:
+        qty -= 1
+    return qty
 
 
 def _check_side(role: Role, market: str, side: str) -> None:
@@ -127,7 +146,8 @@ def _lock_escrow(state: AppState, acc, order: Order) -> None:
         if order.order_type == "MARKET":
             quote = acc.wrt
         else:
-            quote = quote_cost(order.amount, order.price)
+            # Lock ceil so protocol dust can be skimmed on settle (§4.1).
+            quote = quote_cost_ceil(order.amount, order.price)
         if acc.wrt < quote or quote <= 0:
             raise AnteilError("insufficient WRT for buy")
         # For market buy lock all WRT intended; unused returned after match.
@@ -185,10 +205,10 @@ def _match(state: AppState, incoming: Order) -> list[Event]:
         if qty <= 0:
             continue
         cost = quote_cost(qty, price)
-        if cost <= 0 and (incoming.side == "BUY" or other.side == "BUY"):
-            # Dust: price too low for this qty under integer division — skip.
+        dust = quote_dust(qty, price)
+        if cost <= 0 and dust <= 0 and (incoming.side == "BUY" or other.side == "BUY"):
             continue
-        _settle(state, incoming, other, qty, cost, price)
+        _settle(state, incoming, other, qty, cost, price, dust=dust)
         if incoming.market == ANT_WRT:
             state.last_ant_wrt_price = price
         elif incoming.market == LZN_WRT:
@@ -218,11 +238,22 @@ def _match(state: AppState, incoming: Order) -> list[Event]:
     return events
 
 
-def _settle(state: AppState, a: Order, b: Order, qty: int, cost: int, price: int) -> None:
+def _settle(
+    state: AppState,
+    a: Order,
+    b: Order,
+    qty: int,
+    cost: int,
+    price: int,
+    *,
+    dust: int = 0,
+) -> None:
     buy, sell = (a, b) if a.side == "BUY" else (b, a)
     buyer = state.ensure_account(buy.owner)
     seller = state.ensure_account(sell.owner)
     if sell.market == ANT_WRT:
+        if not can_hold_ant(buyer.role):
+            raise AnteilError("citizen cannot hold ANT")
         buyer.ant += qty
         sell.escrow_base -= qty
     else:
@@ -230,6 +261,13 @@ def _settle(state: AppState, a: Order, b: Order, qty: int, cost: int, price: int
         sell.escrow_base -= qty
     seller.wrt += cost
     buy.escrow_quote -= cost
+    if dust > 0:
+        # §4.1: integer-division remainder → protocol treasury (WRT cannot burn).
+        if buy.escrow_quote < dust:
+            raise AnteilError("insufficient escrow for protocol dust")
+        buy.escrow_quote -= dust
+        treasury = state.ensure_account(PROTOCOL_TREASURY)
+        treasury.wrt += dust
     buy.filled += qty
     sell.filled += qty
     if sell.remaining == 0:

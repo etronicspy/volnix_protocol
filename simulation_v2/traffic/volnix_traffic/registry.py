@@ -132,6 +132,23 @@ class BotRegistry:
         }
         path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
+    def reclaim_idle(self) -> int:
+        """Bots never retire: restore leftover ``retired`` rows to an active pool.
+
+        Supplier/validator stay enrichment (keep selling / declaring). Everyone else
+        becomes a citizen bot. Returns how many wallets were reclaimed.
+        """
+        n = 0
+        for bot in self._by_seed.values():
+            if bot.kind != KIND_RETIRED:
+                continue
+            if bot.role in (ROLE_SUPPLIER, ROLE_VALIDATOR) or bot.genesis:
+                bot.kind = KIND_ENRICHMENT
+            else:
+                bot.kind = KIND_CITIZEN
+            n += 1
+        return n
+
     def load(self, path: Path) -> int:
         if not path.is_file():
             return 0
@@ -145,6 +162,7 @@ class BotRegistry:
                 continue
             self.add(BotWallet.from_dict(row))
             n += 1
+        self.reclaim_idle()
         return n
 
     @staticmethod

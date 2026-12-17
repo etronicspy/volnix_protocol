@@ -62,8 +62,15 @@ def _earners_for_height(state: AppState) -> list:
     return earners
 
 
-def distribute_rewards(state: AppState, fee_pool: int) -> list[Event]:
-    """Subsidy and fees by b_i every finalized height; never burn WRT."""
+def distribute_rewards(
+    state: AppState,
+    fee_pool: int,
+    fee_payers: list[tuple[str, int]] | None = None,
+) -> list[Event]:
+    """Subsidy and fees by b_i every finalized height; never burn WRT.
+
+    If there are no earners, fees are refunded to payers (§5.1 / §5.8 — F must not vanish).
+    """
     events: list[Event] = []
     reward = block_reward(state.height, state.params.base_block_reward, state.params.halving_interval)
     earners = _earners_for_height(state)
@@ -88,5 +95,15 @@ def distribute_rewards(state: AppState, fee_pool: int) -> list[Event]:
                 ev("consensus.fee_distributed", validator=acc.address, amount=share, kind="fee")
             )
         # fees already deducted from payers; still in wrt_supply (redistributed)
+    elif fee_pool > 0:
+        # No earners → refund WRT to fee payers (WRT cannot be burned).
+        for addr, amt in fee_payers or []:
+            if amt <= 0:
+                continue
+            acc = state.accounts.get(addr)
+            if acc is None:
+                continue
+            acc.wrt += amt
+            events.append(ev("consensus.fee_refunded", payer=addr, amount=amt))
 
     return events

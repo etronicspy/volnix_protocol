@@ -143,6 +143,10 @@ def _apply(state: AppState, prop: Proposal) -> list[Event]:
         if a < ALPHA_MIN or a > ALPHA_MAX:
             raise GovError("alpha out of bounds")
         p.alpha_num, p.alpha_den = n, d
+    try:
+        p.validate()
+    except ValueError as exc:
+        raise GovError(str(exc)) from exc
     events: list[Event] = []
     if period_changed:
         # §5.5: leftover LZN pool R is not burned; N_rem follows new H_end.

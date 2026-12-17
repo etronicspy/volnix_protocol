@@ -6,7 +6,7 @@ from volnix.app.modules.lizenz import max_activated_per_validator
 from volnix.app.modules.supplier_gate import check_new_supplier
 from volnix.app.state import Account, AppState
 from volnix.types.events import Event, ev
-from volnix.types.msgs import MsgMigrateRole, MsgVerifyIdentity
+from volnix.types.msgs import MsgMigrateRole, MsgResignRole, MsgVerifyIdentity
 from volnix.types.role import Role
 
 if TYPE_CHECKING:
@@ -74,14 +74,12 @@ def check_moa(state: AppState) -> tuple[list[Event], list[str]]:
 
 
 def remove_from_validator_set(vset: "ValidatorSet", address: str) -> None:
-    """Eject address from set; keep last member so the stand can still propose."""
+    """Eject address from ValidatorSet (§5.3). May leave the set empty."""
     if not any(v.address == address for v in vset.validators):
         return
-    if len(vset.validators) <= 1:
-        return
     vset.validators = [v for v in vset.validators if v.address != address]
-    if vset.proposer == address and vset.validators:
-        vset.proposer = vset.validators[0].address
+    if vset.proposer == address:
+        vset.proposer = vset.validators[0].address if vset.validators else ""
 
 
 def deliver_migrate(state: AppState, msg: MsgMigrateRole) -> list[Event]:
@@ -130,6 +128,7 @@ def deliver_migrate(state: AppState, msg: MsgMigrateRole) -> list[Event]:
         activated = room
 
     old_role = src.role
+    was_validator = old_role == Role.VALIDATOR
     if src.zkp_id:
         state.nullifiers.discard(src.zkp_id)
     state.nullifiers.add(msg.zkp_proof)
@@ -149,6 +148,8 @@ def deliver_migrate(state: AppState, msg: MsgMigrateRole) -> list[Event]:
     src.role = Role.CITIZEN
     src.zkp_id = ""
     src.lzn_freeze_until = 0
+    if was_validator:
+        state.pending_valset_removals.append(src.address)
     # WRT stays on the lost wallet
     return [
         ev(
@@ -162,7 +163,21 @@ def deliver_migrate(state: AppState, msg: MsgMigrateRole) -> list[Event]:
     ]
 
 
-def _strip_role_moa(state: AppState, acc: Account) -> list[Event]:
+def deliver_resign(state: AppState, msg: MsgResignRole) -> list[Event]:
+    """Voluntary strip → citizen (traffic flip demotion; frees ZKP like MOA)."""
+    acc = state.accounts.get(msg.address)
+    if acc is None or acc.role == Role.CITIZEN:
+        raise IdentError("account has no verified role to resign")
+    if acc.genesis_no_zkp and not acc.zkp_id:
+        raise IdentError("genesis validator without ZKP cannot resign")
+    was_validator = acc.role == Role.VALIDATOR
+    events = _strip_role_moa(state, acc, reason="resign")
+    if was_validator:
+        state.pending_valset_removals.append(acc.address)
+    return events
+
+
+def _strip_role_moa(state: AppState, acc: Account, reason: str = "moa") -> list[Event]:
     """Strip role: burn ANT (free+escrow), keep LZN, unfreeze activated→free for sellability."""
     from volnix.app.modules.anteil import cancel_order
 
@@ -194,7 +209,7 @@ def _strip_role_moa(state: AppState, acc: Account) -> list[Event]:
             account=acc.address,
             old_role=str(old),
             new_role="citizen",
-            role_change_reason="moa",
+            role_change_reason=reason,
             burn_amount=burned,
             block_height=state.height,
         )

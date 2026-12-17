@@ -219,15 +219,16 @@ async def test_validator_crosses_ask_below_break_even():
 
 @pytest.mark.asyncio
 async def test_validator_never_pays_above_break_even():
-    """An ask above break-even is not crossed; a resting bid sits below value."""
+    """With ample fuel, an ask above break-even is not crossed."""
     ag = EnrichmentAgent(_wallet(), persona=BALANCED)
+    # Enough ANT that survival mode stays off.
     view = AccountView(
         address="volnix1val",
         role=ROLE_VALIDATOR,
         wrt=10_000 * SCALE,
         lzn=0,
         lzn_activated=SCALE,
-        ant=0,
+        ant=SCALE,
     )
     snap = _snap(ant_price=10 * SCALE)
     value = _value(snap)
@@ -243,6 +244,35 @@ async def test_validator_never_pays_above_break_even():
     ant_buys = [c for c in place.await_args_list if c.kwargs.get("market") == "ANT/WRT"]
     assert ant_buys
     assert all(c.kwargs["price"] <= value for c in ant_buys)
+
+
+@pytest.mark.asyncio
+async def test_validator_survival_may_overpay_up_to_premium():
+    """Critically low fuel: cross an ask up to break-even × (1 + premium)."""
+    ag = EnrichmentAgent(_wallet(), persona=BALANCED, survival_ant_premium=0.30)
+    view = AccountView(
+        address="volnix1val",
+        role=ROLE_VALIDATOR,
+        wrt=10_000 * SCALE,
+        lzn=0,
+        lzn_activated=SCALE,
+        ant=0,
+    )
+    snap = _snap(ant_price=10 * SCALE)
+    value = _value(snap)
+    ask_px = int(value * 1.2)
+    book = {
+        "asks": [{"order_id": "a1", "owner": "volnix1sup", "price": ask_px, "remaining": SCALE}],
+        "bids": [],
+    }
+    client = AsyncMock()
+    with patch("volnix_traffic.agent.actions.place_order", new_callable=AsyncMock) as place:
+        place.return_value = True
+        await ag._maybe_market(client, view, snap, {}, ant_orderbook=book)
+    ant_buys = [c for c in place.await_args_list if c.kwargs.get("market") == "ANT/WRT"]
+    assert ant_buys
+    assert ant_buys[0].kwargs["price"] == ask_px
+    assert ask_px <= int(value * 1.30)
 
 
 @pytest.mark.asyncio
@@ -379,10 +409,14 @@ async def test_tick_declares_before_flip_request():
         ),
     ):
         decl.return_value = True
+        from dataclasses import replace as dc_replace
+
+        # Near epoch end so role-change window is open.
+        snap_near = dc_replace(snap, height=106, epoch_blocks=108)
         out = await ag.tick(
             client,
-            height=1,
-            snap=snap,
+            height=106,
+            snap=snap_near,
             row=row,
             rivals=[],
             board=[],

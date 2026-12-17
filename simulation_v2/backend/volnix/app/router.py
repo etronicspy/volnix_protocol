@@ -10,6 +10,7 @@ from volnix.types.msgs import (
     MsgDeclareParticipation,
     MsgMigrateRole,
     MsgPlaceOrder,
+    MsgResignRole,
     MsgSend,
     MsgSubmitProposal,
     MsgVerifyIdentity,
@@ -22,6 +23,7 @@ GAS_PER_MSG = {
     "bank/MsgSend": 50_000,
     "ident/MsgVerifyIdentity": 80_000,
     "ident/MsgMigrateRole": 80_000,
+    "ident/MsgResignRole": 60_000,
     "lizenz/MsgActivateLZN": 60_000,
     "lizenz/MsgDeactivateLZN": 60_000,
     "anteil/MsgPlaceOrder": 70_000,
@@ -39,12 +41,17 @@ def estimate_gas(tx: Tx) -> int:
 def dispatch(state: AppState, tx: Tx) -> list[Event]:
     events: list[Event] = []
     for msg in tx.body.messages:
+        typ = getattr(msg, "type", "") or ""
+        if typ.startswith("ibc/") or typ.startswith("ibc."):
+            raise ValueError(f"IBC messages rejected: {typ}")
         if isinstance(msg, MsgSend):
             events.extend(bank.deliver_send(state, msg))
         elif isinstance(msg, MsgVerifyIdentity):
             events.extend(ident.deliver_verify(state, msg))
         elif isinstance(msg, MsgMigrateRole):
             events.extend(ident.deliver_migrate(state, msg))
+        elif isinstance(msg, MsgResignRole):
+            events.extend(ident.deliver_resign(state, msg))
         elif isinstance(msg, MsgActivateLZN):
             events.extend(lizenz.deliver_activate(state, msg))
         elif isinstance(msg, MsgDeactivateLZN):

@@ -1,4 +1,4 @@
-"""Profit-driven role selection for traffic bots (canon 5.7-sim, micro-units)."""
+"""Profit-driven role selection for traffic bots (canon 5.8-sim, micro-units)."""
 
 from __future__ import annotations
 

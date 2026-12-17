@@ -456,12 +456,11 @@ class TrafficRuntime:
         params: Dict[str, Any],
         by_addr: Dict[str, Dict[str, Any]],
     ) -> bool:
-        """Genesis low on fuel: one BUY ANT at no more than its break-even WRT per ANT.
+        """Genesis low on fuel: BUY ANT, paying up to break-even + survival premium.
 
-        Orders execute only inside a block, and a block needs a valid declare, so the
-        refill starts while genesis can still declare (reserve of LIVENESS_RESERVE_BLOCKS).
-        If ANT is dearer than declare income justifies, the chain waits — that is
-        the honest economic signal, not something to paper over.
+        Orders execute inside a block, so refill starts while genesis can still
+        declare (reserve of LIVENESS_RESERVE_BLOCKS). Critical fuel may overpay by
+        ``survival_ant_premium`` so the stand does not strand itself.
         """
         alpha = Fraction(int(params.get("alpha_num") or 1), int(params.get("alpha_den") or 50))
         lam = Fraction(int(params.get("lambda_num") or 1), int(params.get("lambda_den") or 3))
@@ -486,8 +485,10 @@ class TrafficRuntime:
         )
         if val.value < MIN_TRADE_PRICE:
             return False
+        premium = max(0.0, float(self.settings.survival_ant_premium))
+        ceiling = int(val.value * (1.0 + premium))
         best_ask = _best_ask(book, exclude_owner=bot.address)
-        price = best_ask if MIN_TRADE_PRICE <= best_ask <= val.value else val.value
+        price = best_ask if MIN_TRADE_PRICE <= best_ask <= ceiling else ceiling
         want = LIVENESS_FUEL_BLOCKS * max(f_i + 1, val.burn_per_block)
         spendable = persona.spendable(int(row.get("wrt") or 0), WRT_FEE_RESERVE)
         qty = min(want, qty_affordable(spendable, price))

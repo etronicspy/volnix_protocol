@@ -41,6 +41,7 @@ class OperatorOrderRequest(BaseModel):
     order_type: str = "LIMIT"
     amount: int
     price: int = 0
+    fee: int = 0
 
 
 class ConsensusFaultRequest(BaseModel):

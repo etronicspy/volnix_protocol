@@ -75,6 +75,21 @@ def corridor_bounds(l_decl: int, lam: Fraction) -> tuple[int, int]:
     return b_min, b_max
 
 
+def _refund_declare_reserved(state: AppState, rec: DeclareRecord) -> None:
+    if rec.reserved_ant <= 0:
+        return
+    acc = state.accounts.get(rec.validator)
+    if acc is not None:
+        acc.ant += rec.reserved_ant
+    rec.reserved_ant = 0
+
+
+def release_all_declare_reserves(state: AppState) -> None:
+    """Refund leftover DeliverTx escrow before BeginBlock clears declares."""
+    for rec in state.declares.values():
+        _refund_declare_reserved(state, rec)
+
+
 def deliver_declare(state: AppState, msg: MsgDeclareParticipation) -> list[Event]:
     acc = state.accounts.get(msg.validator)
     if acc is None or acc.role != Role.VALIDATOR:
@@ -83,8 +98,27 @@ def deliver_declare(state: AppState, msg: MsgDeclareParticipation) -> list[Event
         raise PovbError("b_i and s_i must be non-negative")
     if msg.s_i == 0:
         raise PovbError("s_i must be > 0")
+    l_i = int(acc.lzn_activated)
+    f_i = entry_burn(l_i, state.params.alpha)
+    if l_i <= 0:
+        raise PovbError("no activated LZN")
+    if f_i + msg.b_i + msg.s_i > l_i:
+        raise PovbError("f+b+s exceeds L_i")
+    need = f_i + msg.b_i + msg.s_i
+    # §5.4: lock f+b+s at DeliverTx so later txs in the block cannot spend the fuel.
+    if acc.ant < need:
+        raise PovbError("insufficient ANT for declare")
+    prev = state.declares.get(msg.validator)
+    if prev is not None:
+        _refund_declare_reserved(state, prev)
+    acc.ant -= need
     state.declares[msg.validator] = DeclareRecord(
-        validator=msg.validator, b_i=msg.b_i, s_i=msg.s_i
+        validator=msg.validator,
+        b_i=msg.b_i,
+        s_i=msg.s_i,
+        f_i=f_i,
+        l_i=l_i,
+        reserved_ant=need,
     )
     return [
         ev(
@@ -92,9 +126,33 @@ def deliver_declare(state: AppState, msg: MsgDeclareParticipation) -> list[Event
             validator=msg.validator,
             b_i=msg.b_i,
             s_i=msg.s_i,
+            reserved=need,
             block_height=state.height,
         )
     ]
+
+
+def finalize_pending_bs_burns(state: AppState) -> list[Event]:
+    """Emit b+s burn events for locks queued at EndBlocker of previous height (§5.4).
+
+    ANT was already deducted when the set was applied; this only records the burn
+    at successful formation of the height those validators signed.
+    """
+    events: list[Event] = []
+    pending = list(state.pending_bs_burns)
+    state.pending_bs_burns = []
+    for addr, amount in pending:
+        if amount <= 0:
+            continue
+        events.append(
+            ev(
+                "consensus.burn_executed",
+                validator=addr,
+                kind="b_s",
+                amount=amount,
+            )
+        )
+    return events
 
 
 def _cmp_priority(a: DeclareRecord, b: DeclareRecord) -> int:
@@ -117,11 +175,12 @@ def process_endblocker(state: AppState, current_set: ValidatorSet) -> tuple[Vali
     Declares come only from MsgDeclareParticipation delivered this height
     (BeginBlock clears the table). No last_applied replay.
 
-    Sim note (G3 deferred): b_i+s_i burn on EndBlocker N when set_updated
-    (applied for N+1). Equivalent on this stand because every produced height
-    commits; diverge only if N commits and N+1 does not.
+    ``f_i`` burns here. ``b_i+s_i`` is locked (ANT deducted) when the set is
+    applied for N+1; burn *events* fire via ``finalize_pending_bs_burns`` at the
+    start of EndBlocker on the height those validators sign (§5.4).
     """
     events: list[Event] = []
+    events.extend(finalize_pending_bs_burns(state))
     params = state.params
     alpha = params.alpha
     lam = params.lambda_
@@ -136,6 +195,7 @@ def process_endblocker(state: AppState, current_set: ValidatorSet) -> tuple[Vali
         if acc is None or acc.role != Role.VALIDATOR:
             rec.valid = False
             rec.reason = "not_validator"
+            _refund_declare_reserved(state, rec)
             rejected.append(rec)
             continue
         rec.l_i = acc.lzn_activated
@@ -143,19 +203,31 @@ def process_endblocker(state: AppState, current_set: ValidatorSet) -> tuple[Vali
         if rec.l_i <= 0:
             rec.valid = False
             rec.reason = "no_activated_lzn"
+            _refund_declare_reserved(state, rec)
             rejected.append(rec)
             continue
         if rec.s_i <= 0:
             rec.valid = False
             rec.reason = "s_i_zero"
+            _refund_declare_reserved(state, rec)
             rejected.append(rec)
             continue
         if rec.f_i + rec.b_i + rec.s_i > rec.l_i:
             rec.valid = False
             rec.reason = "f+b+s_exceeds_L"
+            _refund_declare_reserved(state, rec)
             rejected.append(rec)
             continue
-        if acc.ant < rec.f_i + rec.b_i + rec.s_i:
+        need = rec.f_i + rec.b_i + rec.s_i
+        if rec.reserved_ant > 0:
+            if rec.reserved_ant < need:
+                rec.valid = False
+                rec.reason = "insufficient_ant"
+                _refund_declare_reserved(state, rec)
+                rejected.append(rec)
+                continue
+        elif acc.ant < need:
+            # Test / legacy path: no DeliverTx lock.
             rec.valid = False
             rec.reason = "insufficient_ant"
             rejected.append(rec)
@@ -206,30 +278,43 @@ def process_endblocker(state: AppState, current_set: ValidatorSet) -> tuple[Vali
     # f_i burns for all valid declares regardless of set update
     for rec in candidates:
         try:
-            burn(state, rec.validator, "uant", rec.f_i)
+            if rec.reserved_ant > 0:
+                if rec.reserved_ant < rec.f_i:
+                    raise BankError("insufficient reserved ANT for f_i")
+                rec.reserved_ant -= rec.f_i
+            else:
+                burn(state, rec.validator, "uant", rec.f_i)
             events.append(
                 ev("consensus.burn_executed", validator=rec.validator, kind="f_i", amount=rec.f_i)
             )
         except BankError:
             rec.valid = False
             rec.reason = "burn_f_failed"
+            _refund_declare_reserved(state, rec)
 
-    # b+s only when set applied (sim: EndBlocker N ≡ success path for N+1)
+    # Lock b+s when set applied for N+1; finalize burn events on height N+1.
     if set_updated:
         for rec in remaining:
+            if not rec.valid or not rec.passed:
+                continue
+            amt = int(rec.b_i) + int(rec.s_i)
+            if amt <= 0:
+                continue
             try:
-                burn(state, rec.validator, "uant", rec.b_i + rec.s_i)
-                events.append(
-                    ev(
-                        "consensus.burn_executed",
-                        validator=rec.validator,
-                        kind="b_s",
-                        amount=rec.b_i + rec.s_i,
-                    )
-                )
+                if rec.reserved_ant > 0:
+                    if rec.reserved_ant < amt:
+                        raise BankError("insufficient reserved ANT for b+s")
+                    rec.reserved_ant -= amt
+                else:
+                    burn(state, rec.validator, "uant", amt)
+                state.pending_bs_burns.append((rec.validator, amt))
             except BankError:
                 rec.passed = False
                 rec.reason = "burn_bs_failed"
+
+    # Refund unused reserved ANT (excluded / not in applied set / leftover).
+    for rec in list(candidates) + rejected:
+        _refund_declare_reserved(state, rec)
 
     # Step 7: fix ValidatorSet
     next_set = current_set.copy()

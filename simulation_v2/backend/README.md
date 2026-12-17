@@ -77,18 +77,15 @@ Canonical attempt window `T` is adaptive (§6.2). Stand `time_scale` only compre
 
 ## Genesis (stand bootstrap)
 
-**Stand deviation from canon §6.3 sole genesis member:** the demo stand boots **3** genesis
-validators (`app_state.genesis_validators[]`) so CometBFT-style proposer rotation is visible
-from height 1. Each has no ZKP, **1 LZN** activated, **genesis ANT = `epoch_blocks × lzn_activated`**
-(stand: **108 ANT** at `EpochBlocks = 108`; canon etalon **10 080** when `EpochBlocks = 10080`),
-**0 WRT** premint, `chain_id = volnix-sim-2`. WRT appears only via block subsidy.
+Aligned with canon **§6.3**: one genesis validator (`app_state.genesis_validators[]` with a
+single entry; singular `genesis_validator` still accepted). No ZKP, **1 LZN** activated,
+**genesis ANT = `epoch_blocks × lzn_activated`** (stand: **108 ANT** at `EpochBlocks = 108`;
+canon etalon **10 080** when `EpochBlocks = 10080`), **0 WRT** premint, `chain_id = volnix-sim-2`.
+WRT appears only via block subsidy.
 
-`AUTO_DECLARE` / traffic liveness enqueue a declare **per** genesis validator so PoVB does not
-collapse the set back to size 1 (set membership = passers of that height). Cap remains
-`max_active_validators` **K = 150** (DAO bound up to 500). Organic ZKP validators still join
-via declare → EndBlocker.
-
-Singular `genesis_validator` in a custom genesis file is still accepted (one member).
+`AUTO_DECLARE` / traffic liveness enqueue a declare for the genesis validator. Cap remains
+`max_active_validators` **K = 150** (DAO bound up to 500) — not limited by genesis size.
+Organic ZKP validators join via declare → EndBlocker and rotate as proposers by power.
 
 Parameters: stand-temporary `EpochBlocks = 108` (canon etalon remains `10080`), `HalvingInterval = 2100000`, `λ = 1/3`,
 `α = 1/50`, `K = 150`, `max_active_suppliers = 108`,

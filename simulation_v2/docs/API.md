@@ -122,6 +122,7 @@ Then: `new_block`, `new_tx`, `validator_set_update`, `epoch_boundary`, `ping`.
 ```
 
 Message types: `bank/MsgSend` (WRT only), `ident/MsgVerifyIdentity`,
-`ident/MsgMigrateRole`, `lizenz/MsgActivateLZN`, `lizenz/MsgDeactivateLZN`,
+`ident/MsgMigrateRole`, `ident/MsgResignRole` (stand: voluntary demotion to citizen for traffic role flip),
+`lizenz/MsgActivateLZN`, `lizenz/MsgDeactivateLZN`,
 `anteil/MsgPlaceOrder`, `anteil/MsgCancelOrder`, `povb/MsgDeclareParticipation`,
 `gov/MsgSubmitProposal`, `gov/MsgVote`.

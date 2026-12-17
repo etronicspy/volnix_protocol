@@ -181,16 +181,17 @@ async def test_validator_joint_lzn_buy_when_ant_zero():
 
 
 @pytest.mark.asyncio
-async def test_activate_free_lzn_always():
-    """Free LZN activates without NPV — mining capacity is not gated on profit."""
+async def test_activate_free_lzn_when_fuel_covers_new_fi():
+    """Free LZN activates without NPV, but only if ANT still covers the new f_i."""
     ag = _validator()
+    # f_i after +1 LZN = ⌊α·SCALE⌋ = 20_000; ant must stay strictly above that.
     view = AccountView(
         address="volnix1val",
         role=ROLE_VALIDATOR,
         wrt=100,  # cannot buy corridor fuel
         lzn=SCALE,
         lzn_activated=0,
-        ant=0,
+        ant=30_000,
     )
     client = AsyncMock()
     with (
@@ -207,6 +208,29 @@ async def test_activate_free_lzn_always():
         )
     act.assert_awaited_once()
     assert act.await_args.args[2] == SCALE
+
+
+@pytest.mark.asyncio
+async def test_activate_skipped_when_ant_cannot_cover_new_fi():
+    ag = _validator()
+    view = AccountView(
+        address="volnix1val",
+        role=ROLE_VALIDATOR,
+        wrt=100 * SCALE,
+        lzn=SCALE,
+        lzn_activated=0,
+        ant=0,
+    )
+    client = AsyncMock()
+    with patch("volnix_traffic.agent.actions.activate_lzn", new_callable=AsyncMock) as act:
+        act.return_value = True
+        await ag._maybe_market(
+            client,
+            view,
+            _snap(ant_price=50 * SCALE, lzn_price=100 * SCALE, l_total=0),
+            {},
+        )
+    act.assert_not_awaited()
 
 
 def test_best_first_role_uses_horizon_forecast():

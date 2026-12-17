@@ -91,6 +91,7 @@ class NodeClient:
         amount: int,
         price: int = 0,
         order_type: str = "LIMIT",
+        fee: int = 0,
     ) -> dict[str, Any]:
         return await self.post_json(
             "/api/v1/operator/order",
@@ -101,11 +102,19 @@ class NodeClient:
                 "order_type": order_type,
                 "amount": int(amount),
                 "price": int(price),
+                "fee": int(fee),
             },
         )
 
-    async def signed_tx(self, seed: str, messages: list[dict[str, Any]]) -> dict[str, Any]:
-        return await self.post_json("/api/v1/operator/tx", messages, seed=seed)
+    async def signed_tx(
+        self, seed: str, messages: list[dict[str, Any]], *, fee: int = 0
+    ) -> dict[str, Any]:
+        return await self.post_json(
+            "/api/v1/operator/tx",
+            messages,
+            seed=seed,
+            fee=int(fee),
+        )
 
     async def produce(self, count: int = 1) -> dict[str, Any]:
         return await self.post_json("/api/v1/operator/produce", {"count": int(count)})

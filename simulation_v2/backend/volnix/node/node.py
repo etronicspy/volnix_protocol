@@ -198,6 +198,8 @@ class Node:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.booted_from_snapshot = False
         self.app.init_chain(self.genesis_path)
+        self.pace.base_block_time = max(1, int(self.app.state.params.base_block_time))
+        self.pace.reset()
         self.consensus_hash = hash_obj(self.app.consensus_params)
         genesis_block = self.app.genesis_block
         assert genesis_block is not None
@@ -320,11 +322,16 @@ class Node:
             prev = self.blocks.get(0)
         assert prev is not None
         height = prev.header.height + 1
+        # Keep AttemptPace BaseBlockTime aligned with Params (§6.2 / DAO).
+        self.pace.base_block_time = max(1, int(self.app.state.params.base_block_time))
         prev_time = parse_time(prev.header.time)
         block_time = format_time(prev_time + timedelta(seconds=self.app.state.params.base_block_time))
 
         self.enqueue_auto_declares()
         if not self._participation_ready():
+            return None
+        # §5.3 MOA may empty the set; no proposer → empty attempt (§6.2).
+        if not self.app.validator_set.validators:
             return None
 
         snap = self.app.state.snapshot()

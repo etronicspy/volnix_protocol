@@ -229,7 +229,7 @@ def test_subsidy_and_fees_use_last_earners_when_set_not_updated():
 
 
 def test_no_fee_burn_without_last_earners():
-    """Before any successful set: no earners → no mint/distrib, still no WRT burn."""
+    """Before any successful set: no earners → refund fees to payers; never burn WRT."""
     st, vset = _state_with_validators(1, SCALE, SCALE)
     addr = list(st.accounts)[0]
     st.declares[addr] = DeclareRecord(validator=addr, b_i=0, s_i=SCALE // 2)
@@ -237,8 +237,11 @@ def test_no_fee_burn_without_last_earners():
     assert trace["set_updated"] is False
     assert st.last_earners == {}
     st.wrt_supply = 5_000_000
-    events = distribute_rewards(st, fee_pool=1000)
+    st.accounts[addr].wrt = 0
+    events = distribute_rewards(st, fee_pool=1000, fee_payers=[(addr, 1000)])
     assert st.wrt_supply == 5_000_000
+    assert st.accounts[addr].wrt == 1000
+    assert any(e.type == "consensus.fee_refunded" for e in events)
     assert not any(e.type == "consensus.fee_burned" for e in events)
 
 

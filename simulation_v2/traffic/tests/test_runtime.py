@@ -142,44 +142,33 @@ async def test_liveness_does_not_wait_for_economy_lock(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_liveness_multi_declares_all_genesis_when_mempool_empty(tmp_path: Path):
+async def test_liveness_declares_sole_genesis_when_mempool_empty(tmp_path: Path):
     settings = TrafficSettings(
         autostart=False,
         node_url="http://127.0.0.1:9",
-        genesis_seeds=[
-            "volnix-genesis-validator-v2",
-            "volnix-genesis-validator-v2-b",
-            "volnix-genesis-validator-v2-c",
-        ],
+        genesis_seeds=["volnix-genesis-validator-v2"],
     )
     runtime = TrafficRuntime(settings, state_path=tmp_path / "wallets.json")
-    for seed, addr in (
-        ("volnix-genesis-validator-v2", "volnix1g"),
-        ("volnix-genesis-validator-v2-b", "volnix1gb"),
-        ("volnix-genesis-validator-v2-c", "volnix1gc"),
-    ):
-        runtime.registry.add(
-            BotWallet(
-                seed=seed,
-                address=addr,
-                role=ROLE_VALIDATOR,
-                kind=KIND_ENRICHMENT,
-                genesis=True,
-            )
+    runtime.registry.add(
+        BotWallet(
+            seed="volnix-genesis-validator-v2",
+            address="volnix1g",
+            role=ROLE_VALIDATOR,
+            kind=KIND_ENRICHMENT,
+            genesis=True,
         )
+    )
     runtime.client.unconfirmed = AsyncMock(return_value={"result": {"n_txs": "0", "txs": []}})
     runtime.client.params = AsyncMock(return_value={"alpha_num": 1, "alpha_den": 50})
     runtime.client.accounts = AsyncMock(
         return_value=[
             {"address": "volnix1g", "lzn_activated": 1_000_000, "ant": 1_000_000},
-            {"address": "volnix1gb", "lzn_activated": 1_000_000, "ant": 1_000_000},
-            {"address": "volnix1gc", "lzn_activated": 1_000_000, "ant": 1_000_000},
         ]
     )
     runtime.client.declare = AsyncMock(return_value={"code": 0, "hash": "ab"})
     n = await runtime._liveness_declare()
-    assert n == 3
-    assert runtime.client.declare.await_count == 3
+    assert n == 1
+    assert runtime.client.declare.await_count == 1
 
 
 @pytest.mark.asyncio
@@ -428,8 +417,9 @@ async def test_liveness_fuel_ignores_dust_asks(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_liveness_fuel_never_bids_above_break_even(tmp_path: Path):
+async def test_liveness_fuel_never_bids_above_survival_ceiling(tmp_path: Path):
     runtime = _genesis_runtime(tmp_path)
+    runtime.settings.survival_ant_premium = 0.30
     runtime.client.accounts = AsyncMock(
         return_value=[
             {"address": "volnix1g", "lzn_activated": 1_000_000, "ant": 0, "wrt": 5_850_000_000}
@@ -444,7 +434,9 @@ async def test_liveness_fuel_never_bids_above_break_even(tmp_path: Path):
     )
     await runtime._liveness_declare()
     runtime.client.place_order.assert_awaited_once()
-    assert runtime.client.place_order.await_args.kwargs["price"] < absurd
+    px = runtime.client.place_order.await_args.kwargs["price"]
+    assert px < absurd
+    # Ceiling is break-even × (1 + premium), not an unbounded cross of the absurd ask.
 
 
 @pytest.mark.asyncio

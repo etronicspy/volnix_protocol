@@ -41,6 +41,14 @@ class MsgMigrateRole(Msg):
 
 
 @dataclass
+class MsgResignRole(Msg):
+    """Voluntary demotion to citizen (release ZKP; strip like MOA without idle wait)."""
+
+    address: str = ""
+    type: str = "ident/MsgResignRole"
+
+
+@dataclass
 class MsgActivateLZN(Msg):
     validator: str = ""
     amount: int = 0
@@ -104,6 +112,7 @@ MSG_TYPES: dict[str, type[Msg]] = {
     "bank/MsgSend": MsgSend,
     "ident/MsgVerifyIdentity": MsgVerifyIdentity,
     "ident/MsgMigrateRole": MsgMigrateRole,
+    "ident/MsgResignRole": MsgResignRole,
     "lizenz/MsgActivateLZN": MsgActivateLZN,
     "lizenz/MsgDeactivateLZN": MsgDeactivateLZN,
     "anteil/MsgPlaceOrder": MsgPlaceOrder,
@@ -116,6 +125,9 @@ MSG_TYPES: dict[str, type[Msg]] = {
 
 def msg_from_dict(d: dict[str, Any]) -> Msg:
     typ = d.get("type", "")
+    # §5 / §7: reject IBC and bank bypass routes for ANT/LZN (stand has no IBC module).
+    if typ.startswith("ibc/") or typ.startswith("ibc."):
+        raise ValueError(f"IBC messages rejected: {typ}")
     cls = MSG_TYPES.get(typ)
     if cls is None:
         raise ValueError(f"unknown message type: {typ}")

@@ -5,12 +5,12 @@ from volnix.types.msgs import MsgDeclareParticipation, MsgSend, MsgVerifyIdentit
 
 
 def test_auto_declare_burns_entry_and_bs(node, genesis_kp):
-    """Stand auto-declare: each block burns f_i + b_i + s_i (§6.3(5) package)."""
+    """Stand auto-declare: f_i at EndBlocker N; b+s lock at N, burn event at N+1 (§5.4)."""
     acc = node.app.state.accounts[genesis_kp.address]
     before = acc.ant
     block = node.produce_block()
     assert block is not None
-    # One declare tx per genesis validator (stand multi-proposer bootstrap).
+    # One declare tx for the sole genesis validator.
     assert len(block.data.get("txs", [])) == len(node.app.state.genesis_validators)
     povb = node.app.state.last_povb
     assert povb["set_updated"] is True
@@ -19,7 +19,7 @@ def test_auto_declare_burns_entry_and_bs(node, genesis_kp):
     assert d0["f_i"] == 20_000
     assert d0["b_i"] == 500_000
     assert d0["s_i"] == 400_000
-    # f + b + s = 920_000 micro
+    # f + b + s locked/burned from balance at N (= 920_000 micro)
     assert node.app.state.accounts[genesis_kp.address].ant == before - 920_000
     res = node.results.get(1)
     assert res is not None
@@ -28,7 +28,17 @@ def test_auto_declare_burns_entry_and_bs(node, genesis_kp):
         a.value for e in burns for a in e.attributes if a.key == "kind"
     }
     assert "f_i" in kinds
-    assert "b_s" in kinds
+    assert "b_s" not in kinds  # deferred to successful height N+1
+    assert node.app.state.pending_bs_burns
+
+    block2 = node.produce_block()
+    assert block2 is not None
+    res2 = node.results.get(2)
+    assert res2 is not None
+    burns2 = [e for e in res2.end_block_events if e.type == "consensus.burn_executed"]
+    kinds2 = {a.value for e in burns2 for a in e.attributes if a.key == "kind"}
+    assert "b_s" in kinds2
+    assert "f_i" in kinds2
 
 
 def test_hold_height_without_declare(tmp_path, genesis_kp):
@@ -205,8 +215,8 @@ def test_verify_supplier_and_epoch_boundary(fast_node, genesis_kp):
     # f_i + b_i + s_i burned each height; epoch wipe keeps the validator remainder.
     burn_per_height = 20_000 + 400_000 + 200_000
     assert fast_node.app.state.accounts[genesis_kp.address].ant == 3 * SCALE - 3 * burn_per_height
-    # supplier received ANT_emit = L_total * epoch_blocks (3 genesis × 1 LZN → L_total = 3 SCALE)
-    assert fast_node.app.state.accounts[sup.address].ant == 3 * SCALE * 3
+    # supplier received ANT_emit = L_total * epoch_blocks (1 genesis × 1 LZN → L_total = SCALE)
+    assert fast_node.app.state.accounts[sup.address].ant == SCALE * 3
 
 
 def test_failed_deliver_consumes_sequence(fast_node, genesis_kp):

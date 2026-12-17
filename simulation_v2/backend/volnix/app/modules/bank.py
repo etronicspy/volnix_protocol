@@ -48,6 +48,8 @@ def credit(state: AppState, address: str, denom: str, amount: int) -> None:
     elif denom == "ulzn_activated":
         acc.lzn_activated += amount
     elif denom == "uant":
+        if not can_hold_ant(acc.role):
+            raise BankError("citizen cannot hold ANT")
         acc.ant += amount
     else:
         raise BankError(f"unknown denom {denom}")

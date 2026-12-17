@@ -49,8 +49,8 @@ def test_moa_removes_idle_validator_from_sets():
     assert keep in app.validator_set.by_address()
 
 
-def test_moa_keeps_sole_validator_in_set_fallback():
-    """Stand safety: do not empty the only proposer slot."""
+def test_moa_ejects_sole_validator_leaving_empty_set():
+    """Canon §5.3: strip removes consensus power even if the set becomes empty."""
     app = BaseApp()
     app.state.params.moa_validator_window = 5
     sole = "volnix1sole"
@@ -67,4 +67,6 @@ def test_moa_keeps_sole_validator_in_set_fallback():
     app.begin_block(height=100)
 
     assert app.state.accounts[sole].role == Role.CITIZEN
-    assert sole in app.validator_set.by_address()
+    assert app.validator_set.validators == []
+    assert app.validator_set.proposer == ""
+    assert app.next_validator_set.validators == []

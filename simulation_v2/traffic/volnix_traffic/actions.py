@@ -66,6 +66,7 @@ async def send_wrt(client: NodeClient, bot: BotWallet, to_address: str, amount: 
     if amount <= 0 or not bot.address or not to_address:
         return False
     try:
+        fee = await competitive_fee(client)
         out = await client.signed_tx(
             bot.seed,
             [
@@ -77,6 +78,7 @@ async def send_wrt(client: NodeClient, bot: BotWallet, to_address: str, amount: 
                     "amount": int(amount),
                 }
             ],
+            fee=fee,
         )
     except Exception as exc:
         log.debug("send %s failed: %s", bot.address, exc)
@@ -88,6 +90,7 @@ async def deactivate_lzn(client: NodeClient, bot: BotWallet, amount: int, reason
     if amount <= 0 or not bot.address:
         return False
     try:
+        fee = await competitive_fee(client)
         out = await client.signed_tx(
             bot.seed,
             [
@@ -98,6 +101,7 @@ async def deactivate_lzn(client: NodeClient, bot: BotWallet, amount: int, reason
                     "reason": reason,
                 }
             ],
+            fee=fee,
         )
     except Exception as exc:
         log.debug("deactivate %s failed: %s", bot.address, exc)
@@ -109,6 +113,7 @@ async def activate_lzn(client: NodeClient, bot: BotWallet, amount: int) -> bool:
     if amount <= 0 or not bot.address:
         return False
     try:
+        fee = await competitive_fee(client)
         out = await client.signed_tx(
             bot.seed,
             [
@@ -118,6 +123,7 @@ async def activate_lzn(client: NodeClient, bot: BotWallet, amount: int) -> bool:
                     "amount": int(amount),
                 }
             ],
+            fee=fee,
         )
     except Exception as exc:
         log.debug("activate %s failed: %s", bot.address, exc)
@@ -138,6 +144,7 @@ async def place_order(
     if amount <= 0:
         return False
     try:
+        fee = await competitive_fee(client)
         out = await client.place_order(
             bot.seed,
             market=market,
@@ -145,9 +152,27 @@ async def place_order(
             amount=amount,
             price=price,
             order_type=order_type,
+            fee=fee,
         )
     except Exception as exc:
         log.debug("order %s failed: %s", bot.address, exc)
+        return False
+    return ok_broadcast(out)
+
+
+async def resign_role(client: NodeClient, bot: BotWallet) -> bool:
+    """On-chain demotion to citizen (frees ZKP for the flip wallet)."""
+    if not bot.address:
+        return False
+    try:
+        fee = await competitive_fee(client)
+        out = await client.signed_tx(
+            bot.seed,
+            [{"type": "ident/MsgResignRole", "address": bot.address}],
+            fee=fee,
+        )
+    except Exception as exc:
+        log.debug("resign %s failed: %s", bot.address, exc)
         return False
     return ok_broadcast(out)
 
@@ -156,6 +181,7 @@ async def cancel_order(client: NodeClient, bot: BotWallet, order_id: str) -> boo
     if not order_id:
         return False
     try:
+        fee = await competitive_fee(client)
         out = await client.signed_tx(
             bot.seed,
             [
@@ -165,6 +191,7 @@ async def cancel_order(client: NodeClient, bot: BotWallet, order_id: str) -> boo
                     "order_id": order_id,
                 }
             ],
+            fee=fee,
         )
     except Exception as exc:
         log.debug("cancel %s failed: %s", bot.address, exc)

@@ -62,6 +62,31 @@ class Params:
         known = {f.name for f in cls.__dataclass_fields__.values()}  # type: ignore[attr-defined]
         return cls(**{k: v for k, v in d.items() if k in known})
 
+    def validate(self) -> None:
+        """Canon §7.2 bounds — raise ValueError if any param is out of range."""
+        for key, (lo, hi) in PARAM_BOUNDS.items():
+            val = int(getattr(self, key))
+            if val < lo or val > hi:
+                raise ValueError(f"{key}={val} out of bounds [{lo}, {hi}]")
+        if self.base_block_time < 1:
+            raise ValueError("base_block_time must be >= 1")
+        if self.base_block_reward < 0:
+            raise ValueError("base_block_reward must be >= 0")
+        if self.lzn_total_supply < 1:
+            raise ValueError("lzn_total_supply must be >= 1")
+        if self.gov_voting_period < 1 or self.gov_timelock < 0 or self.gov_min_deposit < 0:
+            raise ValueError("governance timing/deposit invalid")
+        if self.gov_quorum_den <= 0 or self.gov_threshold_den <= 0:
+            raise ValueError("governance fraction denominators must be > 0")
+        if self.lambda_den <= 0 or self.alpha_den <= 0:
+            raise ValueError("lambda/alpha denominators must be > 0")
+        lam = self.lambda_
+        if lam <= 0 or lam > LAMBDA_MAX:
+            raise ValueError(f"lambda={lam} out of bounds (0, {LAMBDA_MAX}]")
+        alpha = self.alpha
+        if alpha < ALPHA_MIN or alpha > ALPHA_MAX:
+            raise ValueError(f"alpha={alpha} out of bounds [{ALPHA_MIN}, {ALPHA_MAX}]")
+
 
 # DAO param bounds (canon §7.2)
 PARAM_BOUNDS: dict[str, tuple[int, int]] = {
@@ -80,6 +105,9 @@ PARAM_BOUNDS: dict[str, tuple[int, int]] = {
 LAMBDA_MAX = Fraction(5, 12)
 ALPHA_MIN = Fraction(1, 100)
 ALPHA_MAX = Fraction(1, 10)
+
+# Module account for quote-dust skim (§4.1); WRT cannot be burned.
+PROTOCOL_TREASURY = "volnix1protocol"
 
 
 @dataclass
@@ -194,6 +222,8 @@ class DeclareRecord:
     reason: str = ""
     passed: bool = False
     excluded: str = ""  # lambda | fill | topk | ""
+    # ANT locked at DeliverTx (§5.4); EndBlocker burns/refunds from this pool.
+    reserved_ant: int = 0
 
 
 class AppState:
@@ -226,6 +256,10 @@ class AppState:
         self.last_ant_wrt_price: int | None = None
         # Last executed LZN/WRT trade price; None = unset (free-market signal).
         self.last_lzn_wrt_price: int | None = None
+        # §5.4: b+s locked at EndBlocker N; burn events finalize when height N+1 runs.
+        self.pending_bs_burns: list[tuple[str, int]] = []
+        # Addresses to eject from ValidatorSet after DeliverTx (resign / migrate).
+        self.pending_valset_removals: list[str] = []
 
     def get_account(self, address: str) -> Account:
         acc = self.accounts.get(address)
@@ -285,6 +319,8 @@ class AppState:
         other.genesis_validators = list(self.genesis_validators)
         other.last_ant_wrt_price = self.last_ant_wrt_price
         other.last_lzn_wrt_price = self.last_lzn_wrt_price
+        other.pending_bs_burns = list(self.pending_bs_burns)
+        other.pending_valset_removals = list(self.pending_valset_removals)
         return other
 
     def restore(self, other: AppState) -> None:
@@ -312,6 +348,7 @@ class AppState:
             "last_earners": {k: int(self.last_earners[k]) for k in sorted(self.last_earners)},
             "last_ant_wrt_price": self.last_ant_wrt_price,
             "last_lzn_wrt_price": self.last_lzn_wrt_price,
+            "pending_bs_burns": [[a, int(n)] for a, n in self.pending_bs_burns],
         }
 
     def app_hash(self) -> str:
@@ -331,6 +368,7 @@ class AppState:
         st.chain_id = snap.get("chain_id", "volnix-sim-2")
         st.genesis_time = snap.get("genesis_time", st.genesis_time)
         st.params = Params.from_dict(snap.get("params", {}))
+        st.params.validate()
         st.accounts = {k: Account.from_dict(v) for k, v in snap.get("accounts", {}).items()}
         st.orders = {k: Order.from_dict(v) for k, v in snap.get("orders", {}).items()}
         st.nullifiers = set(snap.get("nullifiers", []))
@@ -359,4 +397,11 @@ class AppState:
         st.last_ant_wrt_price = int(price) if price is not None else None
         lzn_price = snap.get("last_lzn_wrt_price")
         st.last_lzn_wrt_price = int(lzn_price) if lzn_price is not None else None
+        raw_pending = snap.get("pending_bs_burns") or []
+        st.pending_bs_burns = [
+            (str(item[0]), int(item[1]))
+            for item in raw_pending
+            if isinstance(item, (list, tuple)) and len(item) >= 2
+        ]
+        st.pending_valset_removals = []
         return st
